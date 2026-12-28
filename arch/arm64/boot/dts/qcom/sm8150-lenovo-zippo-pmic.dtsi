@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Experimental Zippo PMIC fragment. */
+#include <dt-bindings/gpio/gpio.h>
 #include "pm8150.dtsi"
 #include "pm8150b.dtsi"
 
@@ -8,7 +9,42 @@
 	status = "okay";
 };
 
-/* Keep RESIN disabled until its physical key mapping is verified. */
+/*
+ * The original Zippo DTBO assigns PON_RESIN (type 1, IRQ 1)
+ * to KEY_VOLUMEDOWN. Do not copy its legacy reset policy.
+ */
+&pon_resin {
+	linux,code = <KEY_VOLUMEDOWN>;
+	status = "okay";
+};
+
+/* Original Zippo DTBO: PM8150 GPIO6, active low, pull-up, VIN index 1. */
+&pm8150_gpios {
+	zippo_vol_up_state: vol-up-state {
+		pins = "gpio6";
+		function = "normal";
+		input-enable;
+		bias-pull-up;
+		power-source = <1>;
+	};
+};
+
+/ {
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&zippo_vol_up_state>;
+
+		key-volume-up {
+			label = "Volume Up";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&pm8150_gpios 6 GPIO_ACTIVE_LOW>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
+};
 /* Legacy charger and fuel gauge are intentionally absent. */
 
 /*
