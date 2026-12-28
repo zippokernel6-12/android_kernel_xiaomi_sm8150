@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Experimental Zippo PMIC fragment; not yet included by the board DTS. */
+#include "pm8150.dtsi"
+
+/* Downstream PM8150 PON power-key interrupt: SID 0, peripheral 8, IRQ 0. */
+&pon_pwrkey {
+	status = "okay";
+};
+
+/* Keep RESIN disabled until its physical key mapping is verified. */
+/* Charger, fuel gauge and board-specific regulators are intentionally absent. */
