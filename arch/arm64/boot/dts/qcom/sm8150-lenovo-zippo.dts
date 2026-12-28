@@ -92,3 +92,8 @@
 &adsp_mem {
 	reg = <0 0x8be00000 0 0x1e00000>;
 };
+
+/* Experimental board fragments; storage and USB remain disabled. */
+#include "sm8150-lenovo-zippo-pmic.dtsi"
+#include "sm8150-lenovo-zippo-usb.dtsi"
+#include "sm8150-lenovo-zippo-ufs.dtsi"
