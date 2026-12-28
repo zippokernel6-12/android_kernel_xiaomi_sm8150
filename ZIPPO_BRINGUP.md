@@ -123,3 +123,41 @@ PHY, both USB controllers, USB1 PHYs, candidate RPMh regulator groups and
 fixed S4A supply, both PM8150B SPMI nodes, Type-C and VBUS. This prevents
 accidental activation of these draft nodes while supply ownership is open.
 It does not verify physical isolation or runtime firmware behavior.
+
+## Android ramdisk, storage configuration and legacy encryption
+
+Pinned downstream references:
+
+- [Common fstab](https://github.com/LineageOS/android_device_lenovo_sm8150-common/blob/ad80a6f5272d843ced8c4cd734b35e2ea3a28cac/init/fstab.qcom)
+- [Common init script](https://github.com/LineageOS/android_device_lenovo_sm8150-common/blob/ad80a6f5272d843ced8c4cd734b35e2ea3a28cac/init/init.target.rc)
+- [SM8150 perf defconfig](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/arch/arm64/configs/vendor/sm8150-perf_defconfig)
+- [LineageOS libfscrypt options](https://github.com/LineageOS/android_system_extras/blob/378b92d7f4511cb3f23a34fecc694b9704530374/libfscrypt/fscrypt.cpp)
+- [Downstream fscrypt policy validation](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/fs/crypto/policy.c)
+
+The existing Android boot image contains a separate ramdisk. Request
+`BLK_DEV_INITRD=y` explicitly, as in the downstream defconfig;
+`BOOT_CONFIG` already selects it when bootconfig is not embedded.
+The Image CI now checks the resolved built-in Android Binder/Binderfs,
+SELinux, ramdisk, device-mapper, filesystem and encryption options.
+The fstab uses logical ext4 partitions during first-stage mount and
+ext4 or F2FS with inline encryption and quota for userdata, plus vfat
+for firmware partitions. These config checks are prerequisites only.
+
+There is a concrete userdata compatibility gap. Both userdata fstab
+entries set `fileencryption=ice` and a metadata-encryption key directory.
+The referenced LineageOS libfscrypt maps `ice` to the downstream private
+contents mode 127; the downstream kernel accepts that mode. The 6.12
+`include/uapi/linux/fscrypt.h` and `fs/crypto/policy.c` do not define or
+accept it. Enabling inline encryption or dm-default-key does not make
+an existing mode-127 filesystem readable. Do not silently substitute
+another mode, change fstab, bypass encryption or reformat userdata.
+The actual installed userspace, on-disk fscrypt policies, key handling
+and a data-preserving migration/compatibility plan must be established
+before any userdata mount attempt.
+
+The common init script also waits for
+`/dev/block/platform/soc/1d84000.ufshc` and references downstream vendor
+audio and WLAN modules. Neither the actual UFS sysfs/by-name layout nor
+the old module ABI is certified by an Image build; both need independent
+validation. Ramdisk compression, AVB and the bootloader DTB selection
+remain unverified. Storage and USB stay disabled.
