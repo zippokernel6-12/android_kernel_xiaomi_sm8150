@@ -83,8 +83,15 @@
 		ramoops@aff00000 {
 			compatible = "ramoops";
 			reg = <0 0xaff00000 0 0x100000>;
-			console-size = <0x50000>;
-			pmsg-size = <0x50000>;
+			/*
+			 * Keep the downstream 1 MiB reservation. Linux 6.12
+			 * rounds 0x50000 down to 0x40000 for console/pmsg.
+			 * Use the remaining 512 KiB for four 128 KiB kmsg
+			 * records so panic/oops dumps are not disabled.
+			 */
+			console-size = <0x40000>;
+			pmsg-size = <0x40000>;
+			record-size = <0x20000>;
 			no-map;
 		};
 	};

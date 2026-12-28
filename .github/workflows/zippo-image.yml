@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y clang llvm lld flex bison libssl-dev libelf-dev bc dwarves cpio rsync
+        run: sudo apt-get update && sudo apt-get install -y clang llvm lld flex bison libssl-dev libelf-dev bc dwarves cpio rsync device-tree-compiler
       - name: Record toolchain and configure
         run: |
           clang --version
@@ -32,6 +32,24 @@ jobs:
           make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" Image 2>&1 | tee out/image-build.log
       - name: Build matching Zippo DTB
         run: make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" qcom/sm8150-lenovo-zippo.dtb
+      - name: Verify Zippo DTB and persistent crash log layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          dtb=out/arch/arm64/boot/dts/qcom/sm8150-lenovo-zippo.dtb
+          node=/reserved-memory/ramoops@aff00000
+          test "$(fdtget -t x "$dtb" "$node" reg)" = "0 aff00000 0 100000"
+          test "$(fdtget -t s "$dtb" "$node" compatible)" = "ramoops"
+          test "$(fdtget -t x "$dtb" "$node" console-size)" = "40000"
+          test "$(fdtget -t x "$dtb" "$node" pmsg-size)" = "40000"
+          test "$(fdtget -t x "$dtb" "$node" record-size)" = "20000"
+          for option in PSTORE PSTORE_RAM PSTORE_CONSOLE PSTORE_PMSG; do
+            grep -Fx "CONFIG_${option}=y" out/.config
+          done
+          # Safety gate for the current experimental board profile.
+          for node in /soc/ufshc@1d84000 /soc/phy@1d87000 /soc/usb@a6f8800 /soc/usb@a8f8800; do
+            test "$(fdtget -t s "$dtb" "$node" status)" = "disabled"
+          done
       - name: Verify experimental artifacts and record provenance
         shell: bash
         run: |
