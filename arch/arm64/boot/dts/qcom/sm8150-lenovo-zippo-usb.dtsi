@@ -13,6 +13,10 @@
 };
 
 &usb_1_hsphy {
+	/* Downstream usb2_phy0 supplies, mapped to the 6.12 binding. */
+	vdda-pll-supply = <&zippo_l5a>;
+	vdda18-supply = <&zippo_l12a>;
+	vdda33-supply = <&zippo_l2a>;
 	status = "disabled";
 };
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Draft based on Lenovo lineage-24.0 sm8150-regulator.dtsi and sm8150-mtp.dtsi.
  * Included by the board, but all UFS components remain disabled.
- * Parent supplies and RPMh votes are not yet verified.
+ * Intermediate parent supplies follow the SM8150 MTP/HDK topology;
+ * Zippo-specific wiring, upstream battery supply and RPMh votes are unverified.
  */
 #include <dt-bindings/gpio/gpio.h>
 
@@ -30,6 +31,31 @@
 		qcom,pmic-id = "a";
 		status = "disabled";
 
+		/*
+		 * Parent group names match qcom-rpmh-regulator.c. The
+		 * SM8150 reference boards use S6A, S8C and BOB here.
+		 * Keep these as candidate mappings until verified on Zippo.
+		 */
+		vdd-l2-l10-supply = <&zippo_bob>;
+		vdd-l3-l4-l5-l18-supply = <&zippo_s6a>;
+		vdd-l6-l9-supply = <&zippo_s8c>;
+		vdd-l7-l12-l14-l15-supply = <&zippo_s5a>;
+
+		zippo_s5a: smps5 {
+			regulator-min-microvolt = <1904000>;
+			regulator-max-microvolt = <2040000>;
+		};
+
+		zippo_s6a: smps6 {
+			regulator-min-microvolt = <920000>;
+			regulator-max-microvolt = <1128000>;
+		};
+
+		zippo_l2a: ldo2 {
+			regulator-min-microvolt = <3072000>;
+			regulator-max-microvolt = <3072000>;
+		};
+
 		zippo_l5a: ldo5 {
 			regulator-min-microvolt = <880000>;
 			regulator-max-microvolt = <880000>;
@@ -42,12 +68,28 @@
 			regulator-min-microvolt = <2504000>;
 			regulator-max-microvolt = <2960000>;
 		};
+		zippo_l12a: ldo12 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
 	};
 
 	zippo_regulators_c: regulators-zippo-c {
 		compatible = "qcom,pm8150l-rpmh-regulators";
 		qcom,pmic-id = "c";
 		status = "disabled";
+
+		vdd-l2-l3-supply = <&zippo_s8c>;
+
+		zippo_s8c: smps8 {
+			regulator-min-microvolt = <1352000>;
+			regulator-max-microvolt = <1352000>;
+		};
+
+		zippo_bob: bob {
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <4000000>;
+		};
 
 		zippo_l3c: ldo3 {
 			regulator-min-microvolt = <1200000>;
