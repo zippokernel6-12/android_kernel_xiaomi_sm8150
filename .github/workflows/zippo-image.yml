@@ -50,7 +50,17 @@ jobs:
             grep -Fx "CONFIG_${option}=y" out/.config
           done
           # Safety gate for the current experimental board profile.
-          for node in /soc/ufshc@1d84000 /soc/phy@1d87000 /soc/usb@a6f8800 /soc/usb@a8f8800; do
+          for node in \
+            /soc/ufshc@1d84000 /soc/phy@1d87000 \
+            /soc/usb@a6f8800 /soc/usb@a8f8800 \
+            /soc/phy@88e2000 /soc/phy@88e8000 \
+            /regulator-ufs-vccq2 \
+            /soc/rsc@18200000/regulators-zippo-a \
+            /soc/rsc@18200000/regulators-zippo-c \
+            /soc/qcom,spmi@c440000/qcom,pm8150b@2 \
+            /soc/qcom,spmi@c440000/qcom,pm8150b@3 \
+            /soc/qcom,spmi@c440000/qcom,pm8150b@2/typec@1500 \
+            /soc/qcom,spmi@c440000/qcom,pm8150b@2/usb-vbus-regulator@1100; do
             test "$(fdtget -t s "$dtb" "$node" status)" = "disabled"
           done
       - name: Audit fixed reserved-memory regions

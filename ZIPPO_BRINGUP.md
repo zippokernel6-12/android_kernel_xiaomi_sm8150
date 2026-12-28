@@ -115,3 +115,11 @@ property. The PHY power domain is already provided by the SM8150 SoC
 description. Upstream battery input and firmware ownership remain open.
 The UFS controller and PHY still have status disabled; a passing config
 check does not establish device runtime support.
+
+## Experimental power isolation gate
+
+CI checks explicit disabled status in the compiled DTB for the UFS host and
+PHY, both USB controllers, USB1 PHYs, candidate RPMh regulator groups and
+fixed S4A supply, both PM8150B SPMI nodes, Type-C and VBUS. This prevents
+accidental activation of these draft nodes while supply ownership is open.
+It does not verify physical isolation or runtime firmware behavior.
