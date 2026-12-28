@@ -1,8 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Draft based on Lenovo lineage-24.0 sm8150-regulator.dtsi and sm8150-mtp.dtsi.
- * Not included by the board yet. Parent supplies and RPMh votes unverified.
+ * Included by the board, but all UFS components remain disabled.
+ * Parent supplies and RPMh votes are not yet verified.
  */
 #include <dt-bindings/gpio/gpio.h>
+
+/ {
+	/*
+	 * Lenovo's downstream sm8150-regulator.dtsi models PM8150 S4A as
+	 * a stub: firmware maintains 1.8 V and exposes no RPMh control.
+	 * Model the same topology as the SM8150 MTP/HDK fixed regulator
+	 * instead of issuing votes to an unverified RPMh resource.
+	 * Parent vin-supply remains to be verified for Zippo.
+	 */
+	zippo_s4a: regulator-ufs-vccq2 {
+		compatible = "regulator-fixed";
+		regulator-name = "zippo_s4a_1p8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+		regulator-boot-on;
+		status = "disabled";
+	};
+};
 
 &apps_rsc {
 	zippo_regulators_a: regulators-zippo-a {
@@ -43,9 +63,8 @@
 	vcc-max-microamp = <750000>;
 	vccq-supply = <&zippo_l9a>;
 	vccq-max-microamp = <700000>;
-	/* S4A is a downstream stub; VCCQ2 mapping remains unresolved.
-	 * Do not assume a controllable RPMh rail without verifying firmware ownership.
-	 */
+	vccq2-supply = <&zippo_s4a>;
+	vccq2-max-microamp = <750000>;
 	status = "disabled";
 };
 
