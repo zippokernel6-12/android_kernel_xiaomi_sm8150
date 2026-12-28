@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Draft based on Lenovo lineage-24.0 sm8150-regulator.dtsi and sm8150-mtp.dtsi.
+ * Not included by the board yet. Parent supplies and RPMh votes unverified.
+ */
+&apps_rsc {
+	zippo_regulators_a: regulators-zippo-a {
+		compatible = "qcom,pm8150-rpmh-regulators";
+		qcom,pmic-id = "a";
+		status = "disabled";
+
+		zippo_l5a: ldo5 {
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+		};
+		zippo_l9a: ldo9 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+		zippo_l10a: ldo10 {
+			regulator-min-microvolt = <2504000>;
+			regulator-max-microvolt = <2960000>;
+		};
+	};
+
+	zippo_regulators_c: regulators-zippo-c {
+		compatible = "qcom,pm8150l-rpmh-regulators";
+		qcom,pmic-id = "c";
+		status = "disabled";
+
+		zippo_l3c: ldo3 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+	};
+};
+
+&ufs_mem_hc {
+	vcc-supply = <&zippo_l10a>;
+	vcc-max-microamp = <750000>;
+	vccq-supply = <&zippo_l9a>;
+	vccq-max-microamp = <700000>;
+	/* S4A is a downstream stub; VCCQ2 mapping remains unresolved.
+	 * Do not assume a controllable RPMh rail or copy Raphael reset GPIO.
+	 */
+	status = "disabled";
+};
+
+&ufs_mem_phy {
+	vdda-phy-supply = <&zippo_l5a>;
+	vdda-pll-supply = <&zippo_l3c>;
+	status = "disabled";
+};
