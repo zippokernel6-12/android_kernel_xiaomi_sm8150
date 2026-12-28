@@ -1,0 +1,28 @@
+name: Zippo DTB compile check
+on:
+  push:
+    branches: [lineage-24.0-6.12]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dtb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host tools
+        run: sudo apt-get update && sudo apt-get install -y device-tree-compiler gcc
+      - name: Preprocess and compile experimental DTS
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p out/zippo
+          gcc -E -nostdinc -undef -D__DTS__ -x assembler-with-cpp -I include -I scripts/dtc/include-prefixes arch/arm64/boot/dts/qcom/sm8150-lenovo-zippo.dts -o out/zippo/zippo.pp.dts
+          dtc -I dts -O dtb -o out/zippo/zippo.dtb out/zippo/zippo.pp.dts
+      - name: Preserve diagnostic files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zippo-dtb-experimental-not-for-flashing
+          path: out/zippo/
