@@ -4668,13 +4668,15 @@ static int fg_psy_get_property(struct power_supply *psy,
 			pval->intval = (int)temp;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+#ifdef CONFIG_MACH_XIAOMI_SM8150
 		if (fg->bp.nom_cap_uah != -EINVAL) {
 			pval->intval = fg->bp.nom_cap_uah * 1000;
-		} else {
-			rc = fg_gen4_get_nominal_capacity(chip, &temp);
-			if (!rc)
-				pval->intval = (int)temp;
+			break;
 		}
+#endif
+		rc = fg_gen4_get_nominal_capacity(chip, &temp);
+		if (!rc)
+			pval->intval = (int)temp;
 		break;
 	case POWER_SUPPLY_PROP_RESISTANCE:
 		rc = fg_get_battery_resistance(fg, &pval->intval);
