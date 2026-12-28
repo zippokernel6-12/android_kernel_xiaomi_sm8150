@@ -8,6 +8,7 @@
  */
 /dts-v1/;
 
+#include <dt-bindings/gpio/gpio.h>
 #include "sm8150.dtsi"
 
 /delete-node/ &rmtfs_mem;
