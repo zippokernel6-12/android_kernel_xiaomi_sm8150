@@ -2,6 +2,8 @@
 /* Draft based on Lenovo lineage-24.0 sm8150-regulator.dtsi and sm8150-mtp.dtsi.
  * Not included by the board yet. Parent supplies and RPMh votes unverified.
  */
+#include <dt-bindings/gpio/gpio.h>
+
 &apps_rsc {
 	zippo_regulators_a: regulators-zippo-a {
 		compatible = "qcom,pm8150-rpmh-regulators";
@@ -35,12 +37,14 @@
 };
 
 &ufs_mem_hc {
+	/* Downstream ufs_reset pin is active low; SM8150 pinctrl maps it to 175. */
+	reset-gpios = <&tlmm 175 GPIO_ACTIVE_LOW>;
 	vcc-supply = <&zippo_l10a>;
 	vcc-max-microamp = <750000>;
 	vccq-supply = <&zippo_l9a>;
 	vccq-max-microamp = <700000>;
 	/* S4A is a downstream stub; VCCQ2 mapping remains unresolved.
-	 * Do not assume a controllable RPMh rail or copy Raphael reset GPIO.
+	 * Do not assume a controllable RPMh rail without verifying firmware ownership.
 	 */
 	status = "disabled";
 };
