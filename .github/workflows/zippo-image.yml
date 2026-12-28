@@ -7,6 +7,7 @@ on:
       - 'arch/arm64/configs/zippo_android_defconfig'
       - 'arch/arm64/boot/dts/**'
       - 'arch/arm64/boot/Makefile'
+      - 'scripts/zippo/check_reserved_memory.py'
       - 'Makefile'
       - 'drivers/**'
       - 'include/**'
@@ -25,11 +26,6 @@ jobs:
         run: |
           clang --version
           make O=out ARCH=arm64 LLVM=1 zippo_android_defconfig
-      - name: Build kernel Image
-        shell: bash
-        run: |
-          set -o pipefail
-          make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" Image 2>&1 | tee out/image-build.log
       - name: Build matching Zippo DTB
         run: make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" qcom/sm8150-lenovo-zippo.dtb
       - name: Verify Zippo DTB and persistent crash log layout
@@ -50,6 +46,15 @@ jobs:
           for node in /soc/ufshc@1d84000 /soc/phy@1d87000 /soc/usb@a6f8800 /soc/usb@a8f8800; do
             test "$(fdtget -t s "$dtb" "$node" status)" = "disabled"
           done
+      - name: Audit fixed reserved-memory regions
+        run: |
+          set -o pipefail
+          python3 scripts/zippo/check_reserved_memory.py out/arch/arm64/boot/dts/qcom/sm8150-lenovo-zippo.dtb | tee out/zippo-reserved-memory.txt
+      - name: Build kernel Image
+        shell: bash
+        run: |
+          set -o pipefail
+          make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" Image 2>&1 | tee out/image-build.log
       - name: Verify experimental artifacts and record provenance
         shell: bash
         run: |
@@ -89,6 +94,7 @@ jobs:
           path: |
             out/.config
             out/image-build.log
+            out/zippo-reserved-memory.txt
             out/arch/arm64/boot/Image
             out/arch/arm64/boot/dts/qcom/sm8150-lenovo-zippo.dtb
             out/zippo-build-info.txt

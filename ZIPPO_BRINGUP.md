@@ -78,3 +78,24 @@ signature.
 
 The CI output is deliberately limited to experimental Image and DTB plus
 diagnostics and checksums; it is not an Android boot image.
+
+## Watchdog, reset and fixed memory checks
+
+The supplied downstream base DTB locates the AP watchdog at 0x17c10000
+(length 0x1000), matching the existing SM8150 Linux 6.12 watchdog node.
+The Zippo defconfig already requests QCOM_WDT. Do not copy the legacy
+watchdog pet/bark timings or enable a new reset policy simply from the
+old binding.
+
+The downstream PS_HOLD resource is at 0x0c264000. The legacy IMEM restart
+reason is a different mechanism from the 6.12 PON reboot-mode driver.
+The current port keeps PSCI reset handling and does not opt into the
+Raphael-specific warm-reset properties. Ramoops persistence and recovery
+restart behavior require a physical test.
+
+The image workflow checks all 20 fixed intervals from the supplied base
+DTB with `scripts/zippo/check_reserved_memory.py`. Splits are allowed,
+missing required coverage and overlapping fixed reservations fail CI. The
+xbl/AOP range may include additional reserved memory in the 6.12 tree;
+the check does not shrink it. Dynamic DMA pools, firmware ownership and
+runtime memory mapping are not certified by the check.
