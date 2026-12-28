@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Experimental Zippo PMIC fragment; not yet included by the board DTS. */
+/* Experimental Zippo PMIC fragment. */
 #include "pm8150.dtsi"
+#include "pm8150b.dtsi"
 
 /* Downstream PM8150 PON power-key interrupt: SID 0, peripheral 8, IRQ 0. */
 &pon_pwrkey {
@@ -8,4 +9,27 @@
 };
 
 /* Keep RESIN disabled until its physical key mapping is verified. */
-/* Charger, fuel gauge and board-specific regulators are intentionally absent. */
+/* Legacy charger and fuel gauge are intentionally absent. */
+
+/*
+ * PM8150B Type-C/PDPHY is present in the Lenovo downstream description.
+ * Reuse the 6.12 PMIC definition but prevent probing its children until
+ * charger/Type-C ownership and the PMIC supply chain are verified.
+ */
+&spmi_bus {
+	qcom,pm8150b@2 {
+		status = "disabled";
+	};
+
+	qcom,pm8150b@3 {
+		status = "disabled";
+	};
+};
+
+/ {
+	thermal-zones {
+		pm8150b-thermal {
+			status = "disabled";
+		};
+	};
+};

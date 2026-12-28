@@ -10,6 +10,8 @@
 	maximum-speed = "high-speed";
 	phys = <&usb_1_hsphy>;
 	phy-names = "usb2-phy";
+	dr_mode = "otg";
+	usb-role-switch;
 };
 
 &usb_1_hsphy {
@@ -25,5 +27,44 @@
 };
 
 &usb_2 {
+	status = "disabled";
+};
+
+/*
+ * First bring-up topology: USB device data and sink power only.
+ * Do not enable this until PMIC ownership and VBUS handling are checked.
+ * USB-PD, source mode and SuperSpeed are outside this initial profile.
+ */
+&pm8150b_typec {
+	vdd-pdphy-supply = <&zippo_l2a>;
+	status = "disabled";
+
+	connector {
+		compatible = "usb-c-connector";
+		data-role = "device";
+		power-role = "sink";
+		pd-disable;
+		typec-power-opmode = "default";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				zippo_typec_hs: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs>;
+				};
+			};
+		};
+	};
+};
+
+&usb_1_dwc3_hs {
+	remote-endpoint = <&zippo_typec_hs>;
+};
+
+&pm8150b_vbus {
 	status = "disabled";
 };
