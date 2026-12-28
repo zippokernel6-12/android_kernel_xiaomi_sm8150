@@ -8278,7 +8278,6 @@ static void smblib_handle_hvdcp_3p0_auth_done(struct smb_charger *chg,
 				+ jiffies);
 		}
 	}
-	}
 #endif
 
 	smblib_dbg(chg, PR_INTERRUPT, "IRQ: hvdcp-3p0-auth-done rising; %s detected\n",
