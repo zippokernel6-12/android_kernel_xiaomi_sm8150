@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Draft: Lenovo downstream common sm8150-usb.dtsi (31c6e7d1833001c606b9c043da2d7a1716ff8229).
+ * Keep controllers disabled until supplies and role detection are verified.
+ */
+&usb_1 {
+	status = "disabled";
+};
+
+&usb_1_dwc3 {
+	maximum-speed = "high-speed";
+	phys = <&usb_1_hsphy>;
+	phy-names = "usb2-phy";
+};
+
+&usb_1_hsphy {
+	status = "disabled";
+};
+
+&usb_1_qmpphy {
+	status = "disabled";
+};
+
+&usb_2 {
+	status = "disabled";
+};
