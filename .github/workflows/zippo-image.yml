@@ -26,6 +26,13 @@ jobs:
         run: |
           clang --version
           make O=out ARCH=arm64 LLVM=1 zippo_android_defconfig
+      - name: Verify built-in UFS and SoC dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          for option in SM_GCC_8150 QCOM_GDSC QCOM_CLK_RPMH QCOM_COMMAND_DB QCOM_RPMH QCOM_RPMHPD REGULATOR_QCOM_RPMH REGULATOR_FIXED_VOLTAGE INTERCONNECT_QCOM_SM8150 ARM_SMMU PHY_QCOM_QMP_UFS SCSI_UFSHCD SCSI_UFSHCD_PLATFORM SCSI_UFS_QCOM SCSI_UFS_CRYPTO QCOM_INLINE_CRYPTO_ENGINE BLK_INLINE_ENCRYPTION BLK_DEV_SD; do
+            grep -Fx "CONFIG_${option}=y" out/.config
+          done
       - name: Build matching Zippo DTB
         run: make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" qcom/sm8150-lenovo-zippo.dtb
       - name: Verify Zippo DTB and persistent crash log layout

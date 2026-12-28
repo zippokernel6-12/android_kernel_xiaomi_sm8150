@@ -99,3 +99,19 @@ missing required coverage and overlapping fixed reservations fail CI. The
 xbl/AOP range may include additional reserved memory in the 6.12 tree;
 the check does not shrink it. Dynamic DMA pools, firmware ownership and
 runtime memory mapping are not certified by the check.
+
+## Built-in UFS dependencies
+
+The SM8150 global clock controller (`SM_GCC_8150`) supplies clocks and
+resets used by the UFS host and PHY as well as many other peripherals.
+The Zippo defconfig now requests this driver and `PHY_QCOM_QMP_UFS`
+explicitly. CI verifies the resolved built-in driver selections, including
+RPMh/Command DB, regulators, interconnect, SMMU, UFS core/platform/host and
+inline encryption, before compiling the Image.
+
+The original VCCQ parent S8C is represented via the PM8150 regulator input
+group (vdd-l6-l9-supply), not an unsupported downstream UFS-specific
+property. The PHY power domain is already provided by the SM8150 SoC
+description. Upstream battery input and firmware ownership remain open.
+The UFS controller and PHY still have status disabled; a passing config
+check does not establish device runtime support.
