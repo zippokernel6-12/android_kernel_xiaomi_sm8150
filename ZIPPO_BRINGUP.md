@@ -24,12 +24,29 @@ References (pinned source revisions):
 | DTBO partition | 25165824 bytes (24 MiB) |
 | AVB | enabled |
 
-These are build configuration values, not measurements of a particular device's
-installed boot image. In particular the actual kernel load address, ramdisk,
-appended DTB layout, bootloader selection rules, DTBO contents and AVB state
-remain unverified. Header v1 does not have the dedicated DTB fields of v2.
-Do not concatenate the experimental DTB with Image or reuse the stock DTBO
-without establishing compatibility between them.
+A read-only inspection of a supplied Zippo boot/DTBO pair confirms the
+header version, page and partition sizes. The kernel load address is 0x8000,
+the ramdisk load address is 0x01000000 and tags address is 0x100.
+
+The original kernel payload is not simply Image + DTB. It begins with
+the 16-byte ASCII signature `UNCOMPRESSED_IMG` and a 4-byte little-endian
+Image length, followed by the raw ARM64 Image and appended DTB. This matches
+the [downstream Image-dtb build rule](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/arch/arm64/boot/Makefile).
+The supplied image contains one base DTB with msm-id (339, 0x20000) and
+board-id (0, 0). The separate DTBO v0 table contains one overlay with
+board-id (8, 0) and 85 fragments. Its external fixups refer to the old
+downstream DTB symbols, including the UFS and regulator labels. These
+are not interchangeable with the Linux 6.12 labels and bindings.
+The original overlay confirms UFS VCC=L10A, VCCQ=L9A, VCCQ2=S4A and
+VCCQ parent=S8C, but does not establish that the 6.12 drivers can safely
+control the entire power chain.
+
+Header v1 has no dedicated DTB fields. Retain the base board-id as a
+candidate until bootloader selection of a unified 6.12 board DTB versus
+a separate DTBO is established. Do not reuse the original DTBO blindly.
+Both supplied images have AVB footer magic; cryptographic verification,
+firmware ownership and bootability remain unverified. No original binary
+is included in this repository.
 
 ## Read-only inspection of an original boot image
 
@@ -37,17 +54,19 @@ On a development machine, the following helper reads an already obtained
 original Zippo boot image and prints JSON metadata. It does not write or unpack
 the image, access the device, or generate a new boot image.
 
-    python3 scripts/zippo/inspect_boot_header.py /path/to/original/boot.img
+    python3 scripts/zippo/inspect_boot_header.py /path/to/original/boot.img --dtbo /path/to/original/dtbo.img
 
 It is intentionally limited to header v1 and checks declared payload bounds,
 page size and the configured boot partition size. It reports the kernel magic
 and the presence of AVB footer magic, which is not signature verification.
-It does not identify an appended DTB or validate the ramdisk/DTBO/AVB content.
+It identifies the Lenovo wrapper and root identifiers of appended DTBs and
+DTBO entries, but does not apply overlays or validate the ramdisk or AVB
+signature.
 
 ## Remaining prerequisites before any start attempt
 
-- Obtain the original boot and DTBO images for the actual installed ROM and
-  verify their layout and board selection data; preserve original backups.
+- Preserve the supplied original boot and DTBO backups; validate how the
+  actual bootloader selects the board and applies overlays.
 - Compare the original reserved memory and final DTB, including any overlays.
 - Confirm the PMIC/RPMh supply topology, firmware ownership and UFS enablement.
 - Verify charger and USB-C ownership, role switching and VBUS behavior.
