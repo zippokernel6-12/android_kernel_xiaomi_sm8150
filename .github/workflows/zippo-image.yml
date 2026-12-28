@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/zippo-image.yml'
       - 'arch/arm64/configs/zippo_android_defconfig'
+      - 'arch/arm64/boot/dts/**'
+      - 'arch/arm64/boot/Makefile'
+      - 'Makefile'
       - 'drivers/**'
       - 'include/**'
   workflow_dispatch:
@@ -27,6 +30,38 @@ jobs:
         run: |
           set -o pipefail
           make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" Image 2>&1 | tee out/image-build.log
+      - name: Build matching Zippo DTB
+        run: make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" qcom/sm8150-lenovo-zippo.dtb
+      - name: Verify experimental artifacts and record provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct
+
+          image = Path("out/arch/arm64/boot/Image")
+          dtb = Path("out/arch/arm64/boot/dts/qcom/sm8150-lenovo-zippo.dtb")
+          with image.open("rb") as f:
+              header = f.read(64)
+          if len(header) != 64 or header[56:60] != bytes.fromhex("41524d64"):
+              raise SystemExit("Invalid arm64 Image magic")
+          with dtb.open("rb") as f:
+              header = f.read(40)
+          if len(header) != 40:
+              raise SystemExit("Truncated DTB header")
+          magic, size = struct.unpack_from(">II", header)
+          if magic != 0xd00dfeed or size < 40 or size > dtb.stat().st_size:
+              raise SystemExit("Invalid DTB header")
+          print("ARM64 Image and DTB header checks passed")
+          PY
+          {
+            echo "Experimental build; not for booting or flashing."
+            echo "Commit: $(git rev-parse HEAD)"
+            echo "Kernel release: $(make -s O=out ARCH=arm64 LLVM=1 kernelrelease)"
+            clang --version
+          } > out/zippo-build-info.txt
+          sha256sum out/arch/arm64/boot/Image out/arch/arm64/boot/dts/qcom/sm8150-lenovo-zippo.dtb out/.config > out/zippo-sha256.txt
       - name: Preserve build diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -37,3 +72,6 @@ jobs:
             out/.config
             out/image-build.log
             out/arch/arm64/boot/Image
+            out/arch/arm64/boot/dts/qcom/sm8150-lenovo-zippo.dtb
+            out/zippo-build-info.txt
+            out/zippo-sha256.txt
