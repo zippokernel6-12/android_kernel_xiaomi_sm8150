@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/zippo-image.yml'
       - 'arch/arm64/configs/zippo_android_defconfig'
+      - 'drivers/**'
+      - 'include/**'
   workflow_dispatch:
 permissions:
   contents: read
