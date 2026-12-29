@@ -217,3 +217,23 @@ both rails, which the [binding](Documentation/devicetree/bindings/phy/qcom,sc828
 does not accept. A provider-wide always-on constraint would affect all
 consumers. Before enabling UFS, verify shared consumers, RPMh votes and
 L5A retention requirements across suspend and resume on Zippo.
+
+## Shared L5A and UFS link state
+
+The [downstream USB description](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/arch/arm64/boot/dts/qcom/sm8150-usb.dtsi#L136-L154)
+uses PM8150 L5A for usb2_phy0. The [Lenovo common override](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/arch/arm64/boot/dts/qcom/lenovo-sm8150/common/sm8150-usb.dtsi)
+selects that PHY for high-speed USB. In the 6.12 draft, USB1 HS
+(vdda-pll) and UFS (vdda-phy) both reference L5A. Standalone DTB CI
+checks these two references and disabled status for both PHYs and the
+PM8150 regulator group. This covers the draft consumers only.
+
+In [ufs_qcom_setup_clocks](drivers/ufs/host/ufs-qcom.c), clock gating
+in Hibern8 skips PHY power-off. With the link off, the host requests
+PHY power-off and the QMP disable path releases its regulator votes.
+Clock enable requests PHY power-on if its power count is zero.
+The [USB HS driver](drivers/phy/qualcomm/phy-qcom-snps-femto-v2.c)
+takes and releases its own votes at PHY init and exit. A disabled USB
+PHY cannot be relied on to retain L5A. For future hardware validation,
+distinguish Hibern8 from link-off suspend and compare L5A votes before
+suspend and after resume with USB inactive. Actual rail state and
+firmware votes remain unknown.

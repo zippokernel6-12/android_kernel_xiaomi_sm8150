@@ -50,6 +50,25 @@ jobs:
                 ;;
             esac
           done <<< "$props"
+      - name: Verify shared L5A supply for disabled UFS and USB PHYs
+        shell: bash
+        run: |
+          set -euo pipefail
+          dtb=out/zippo/zippo.dtb
+          group=/soc/rsc@18200000/regulators-zippo-a
+          test "$(fdtget -t s "$dtb" "$group" status)" = disabled
+          l5a=$(fdtget -t x "$dtb" "$group/ldo5" phandle)
+          check_l5a() {
+            local node=$1 prop=$2 actual
+            test "$(fdtget -t s "$dtb" "$node" status)" = disabled
+            actual=$(fdtget -t x "$dtb" "$node" "$prop")
+            if [[ "$actual" != "$l5a" ]]; then
+              echo "$node $prop must reference L5A" >&2
+              return 1
+            fi
+          }
+          check_l5a /soc/phy@1d87000 vdda-phy-supply
+          check_l5a /soc/phy@88e2000 vdda-pll-supply
       - name: Preserve diagnostic files
         if: always()
         uses: actions/upload-artifact@v4
