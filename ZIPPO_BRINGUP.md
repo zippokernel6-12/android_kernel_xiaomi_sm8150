@@ -200,3 +200,20 @@ of 90200 and 19000 microamps. These are legacy driver settings. The
 voltage checks do not establish equivalent runtime votes, safe power
 sequencing, or physical wiring. Keep the PHY and suppliers disabled
 pending verification of these assumptions and firmware ownership.
+
+## UFS PHY regulator lifetime
+
+The [downstream PHY driver](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/drivers/phy/qualcomm/phy-qcom-ufs.c#L461-L498)
+keeps its enable reference for an always-on supply and requests zero
+load on disable. This applies to L5A in the MTP fragment above. L3C
+follows the ordinary disable path.
+
+In [the 6.12 QMP driver](drivers/phy/qualcomm/phy-qcom-qmp-ufs.c),
+`qmp_ufs_com_exit()` releases both regulator votes after asserting reset
+and disabling clocks. Other consumers and firmware can still hold a rail
+on. This driver does not apply the legacy per-supply load settings.
+The standalone DTB check rejects the old PHY consumer properties for
+both rails, which the [binding](Documentation/devicetree/bindings/phy/qcom,sc8280xp-qmp-ufs-phy.yaml)
+does not accept. A provider-wide always-on constraint would affect all
+consumers. Before enabling UFS, verify shared consumers, RPMh votes and
+L5A retention requirements across suspend and resume on Zippo.

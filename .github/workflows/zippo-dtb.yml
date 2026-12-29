@@ -37,6 +37,19 @@ jobs:
           }
           check_voltage /soc/rsc@18200000/regulators-zippo-a/ldo5 880000
           check_voltage /soc/rsc@18200000/regulators-zippo-c/ldo3 1200000
+      - name: Reject legacy UFS PHY power properties
+        shell: bash
+        run: |
+          set -euo pipefail
+          props=$(fdtget -p out/zippo/zippo.dtb /soc/phy@1d87000)
+          while IFS= read -r prop; do
+            case "$prop" in
+              vdda-phy-always-on|vdda-pll-always-on|vdda-phy-max-microamp|vdda-pll-max-microamp)
+                echo "Unsupported downstream UFS PHY property: $prop" >&2
+                exit 1
+                ;;
+            esac
+          done <<< "$props"
       - name: Preserve diagnostic files
         if: always()
         uses: actions/upload-artifact@v4
