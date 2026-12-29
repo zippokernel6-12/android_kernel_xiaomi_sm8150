@@ -184,3 +184,19 @@ The Image workflow checks RD_GZIP and RD_LZ4 in the resolved configuration
 lib/decompress_unlz4.c differs from the modern LZ4 frame signature.
 Do not infer frame support from RD_LZ4. The original ramdisk format
 still needs confirmation against the actual boot partition image.
+
+## UFS PHY voltage constraints
+
+The [Zippo overlay source](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/arch/arm64/boot/dts/qcom/lenovo-zippo-sm8150-mtp-overlay.dts)
+includes [sm8150-mtp.dtsi](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/arch/arm64/boot/dts/qcom/sm8150-mtp.dtsi#L271-L281),
+which maps vdda-phy to [L5A](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/arch/arm64/boot/dts/qcom/sm8150-regulator.dtsi#L199-L207)
+and vdda-pll to [L3C](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/arch/arm64/boot/dts/qcom/sm8150-regulator.dtsi#L753-L761).
+The standalone DTB workflow checks both minimum and maximum constraints
+against those downstream definitions (880000 and 1200000 microvolts,
+respectively). The Image workflow checks the consumer references.
+
+The downstream PHY also declares vdda-phy-always-on and maximum loads
+of 90200 and 19000 microamps. These are legacy driver settings. The
+voltage checks do not establish equivalent runtime votes, safe power
+sequencing, or physical wiring. Keep the PHY and suppliers disabled
+pending verification of these assumptions and firmware ownership.
