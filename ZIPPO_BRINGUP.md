@@ -237,3 +237,37 @@ PHY cannot be relied on to retain L5A. For future hardware validation,
 distinguish Hibern8 from link-off suspend and compare L5A votes before
 suspend and after resume with USB inactive. Actual rail state and
 firmware votes remain unknown.
+
+## Parent rail audit and downstream snapshots
+
+Compare the [Lenovo regulator definitions](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/arch/arm64/boot/dts/qcom/sm8150-regulator.dtsi)
+with the [RPMh driver](drivers/regulator/qcom-rpmh-regulator.c).
+Values below are millivolts. The last column intersects the draft bounds
+with the driver's discrete selectors, excluding bypass operation.
+
+| Rail | RPMh resource | Draft and downstream bounds | Selectable range (step) |
+| --- | --- | --- | --- |
+| S6A | smpa6 | 920–1128 | 920–1128 (4) |
+| S8C | smpc8 | 1352–1352 | 1352 (8) |
+| BOB | bobc1 | 3008–4000 | 3032–3992 (32) |
+
+The downstream BOB starts with a 3312 mV request and PASS mode.
+3312 mV is not a 6.12 BOB selector. Do not copy that request or infer
+the actual output in bypass. At the lowest selectable BOB setting
+the proposed USB L2A output (3072 mV) exceeds its input by 40 mV.
+Verify the operating mode, input and dropout margin before enabling
+that path. The MTP and HDK examples use VPH_PWR for all three inputs.
+Physical Zippo wiring and firmware ownership still need confirmation.
+
+To inspect a pre-existing, complete text snapshot from the original
+kernel's debugfs regulator/regulator_summary, run locally:
+
+    python3 scripts/zippo/inspect_regulators.py /path/to/regulator_summary
+
+The reader targets the [downstream column format](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/drivers/regulator/core.c).
+It reports selected rails, direct voltage consumers, kernel use counts,
+reported voltage and parent nesting. A null parent means no parent was
+shown. Missing names, zero readings and absent consumers do not prove
+physical disconnection. A snapshot cannot establish suspend retention
+or firmware votes. No device access or original image is required by
+the reader. Review the filtered JSON before sharing it.
