@@ -173,3 +173,14 @@ The PHY binding (Documentation/devicetree/bindings/phy/qcom,sc8280xp-qmp-ufs-phy
 requires both analog supply references. Checking their identity prevents
 silent drift but does not establish correct voltages, sequencing, upstream
 battery input or firmware ownership. No hardware status is changed.
+
+## Ramdisk signature and decoder checks
+
+The read-only v1 inspector reports the first ramdisk signature in
+`ramdisk.format`. It reads up to six bytes within the declared payload.
+It does not decompress or verify archives, or identify subsequent members.
+The Image workflow checks RD_GZIP and RD_LZ4 in the resolved configuration
+(both default to y in usr/Kconfig). The legacy LZ4 archive magic in
+lib/decompress_unlz4.c differs from the modern LZ4 frame signature.
+Do not infer frame support from RD_LZ4. The original ramdisk format
+still needs confirmation against the actual boot partition image.

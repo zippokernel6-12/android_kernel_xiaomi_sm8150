@@ -88,6 +88,23 @@ def inspect_dtbo(path):
             "version": version, "entries": entries}
 
 
+def ramdisk_format(prefix):
+    """Classify the initial signature only, without unpacking any data."""
+    if not prefix:
+        return "absent"
+    for magic, name in (
+        (bytes.fromhex("1f8b08"), "gzip"),
+        (bytes.fromhex("02214c18"), "lz4-legacy"),
+        (bytes.fromhex("04224d18"), "lz4-frame"),
+        (bytes.fromhex("28b52ffd"), "zstd"),
+        (b"070701", "cpio-newc"),
+        (b"070702", "cpio-crc"),
+    ):
+        if prefix.startswith(magic):
+            return name
+    return "unknown"
+
+
 def inspect(path):
     with path.open("rb") as f:
         header = f.read(HEADER_SIZE)
@@ -119,6 +136,8 @@ def inspect(path):
             end += aligned(dtbo_size, page)
             if end > file_size:
                 raise ValueError("truncated recovery DTBO padding")
+        f.seek(ramdisk_offset)
+        ramdisk_kind = ramdisk_format(f.read(min(6, ramdisk_size)))
         f.seek(kernel_offset)
         kernel_header = f.read(min(84, kernel_size))
         wrapper = None
@@ -168,7 +187,7 @@ def inspect(path):
                    "load_address": hex(kernel_addr), "format": kernel_format,
                    "wrapper": wrapper, "appended_dtbs": dtbs},
         "ramdisk": {"size": ramdisk_size, "offset": ramdisk_offset,
-                    "load_address": hex(ramdisk_addr)},
+                    "format": ramdisk_kind, "load_address": hex(ramdisk_addr)},
         "second": {"size": second_size, "offset": second_offset,
                    "load_address": hex(second_addr)},
         "tags_address": hex(tags_addr),

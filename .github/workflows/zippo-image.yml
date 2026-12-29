@@ -8,6 +8,8 @@ on:
       - 'arch/arm64/boot/dts/**'
       - 'arch/arm64/boot/Makefile'
       - 'scripts/zippo/check_reserved_memory.py'
+      - 'scripts/zippo/inspect_boot_header.py'
+      - 'scripts/zippo/test_boot_header.py'
       - 'Makefile'
       - 'drivers/**'
       - 'include/**'
@@ -20,6 +22,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - name: Test ramdisk signature inspection
+        run: python3 scripts/zippo/test_boot_header.py
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install -y clang llvm lld flex bison libssl-dev libelf-dev bc dwarves cpio rsync device-tree-compiler
       - name: Record toolchain and configure
@@ -38,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           for option in \
-            BLK_DEV_INITRD ANDROID_BINDER_IPC ANDROID_BINDERFS SECURITY_SELINUX \
+            BLK_DEV_INITRD RD_GZIP RD_LZ4 ANDROID_BINDER_IPC ANDROID_BINDERFS SECURITY_SELINUX \
             BLK_DEV_DM DM_DEFAULT_KEY DM_VERITY \
             EXT4_FS EXT4_FS_SECURITY F2FS_FS F2FS_FS_SECURITY VFAT_FS QUOTA \
             FS_ENCRYPTION FS_ENCRYPTION_INLINE_CRYPT; do
