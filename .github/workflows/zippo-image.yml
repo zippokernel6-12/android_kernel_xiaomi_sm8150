@@ -74,6 +74,33 @@ jobs:
             /soc/qcom,spmi@c440000/qcom,pm8150b@2/usb-vbus-regulator@1100; do
             test "$(fdtget -t s "$dtb" "$node" status)" = "disabled"
           done
+      - name: Verify draft UFS supply references
+        shell: bash
+        run: |
+          set -euo pipefail
+          dtb=out/arch/arm64/boot/dts/qcom/sm8150-lenovo-zippo.dtb
+          a=/soc/rsc@18200000/regulators-zippo-a
+          c=/soc/rsc@18200000/regulators-zippo-c
+          host=/soc/ufshc@1d84000
+          phy=/soc/phy@1d87000
+          check_supply() {
+            local consumer=$1 property=$2 provider=$3 actual expected
+            actual=$(fdtget -t x "$dtb" "$consumer" "$property")
+            expected=$(fdtget -t x "$dtb" "$provider" phandle)
+            if [[ "$actual" != "$expected" ]]; then
+              echo "Unexpected supply: $consumer $property (expected $provider)" >&2
+              return 1
+            fi
+          }
+          check_supply "$host" vcc-supply "$a/ldo10"
+          check_supply "$host" vccq-supply "$a/ldo9"
+          check_supply "$host" vccq2-supply /regulator-ufs-vccq2
+          check_supply "$phy" vdda-phy-supply "$a/ldo5"
+          check_supply "$phy" vdda-pll-supply "$c/ldo3"
+          check_supply "$a" vdd-l6-l9-supply "$c/smps8"
+          check_supply "$a" vdd-l2-l10-supply "$c/bob"
+          check_supply "$a" vdd-l3-l4-l5-l18-supply "$a/smps6"
+          check_supply "$c" vdd-l2-l3-supply "$c/smps8"
       - name: Audit fixed reserved-memory regions
         run: |
           set -o pipefail

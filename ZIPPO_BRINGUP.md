@@ -161,3 +161,15 @@ audio and WLAN modules. Neither the actual UFS sysfs/by-name layout nor
 the old module ABI is certified by an Image build; both need independent
 validation. Ramdisk compression, AVB and the bootloader DTB selection
 remain unverified. Storage and USB stay disabled.
+
+## Draft UFS supply reference checks
+
+The Image CI now checks nine compiled DTB supply phandles against their
+intended provider nodes. The host VCC/L10A, VCCQ/L9A, VCCQ2/S4A and
+L9A parent S8C follow the original overlay evidence recorded above.
+The PHY L5A/L3C and intermediate BOB/S6A/S8C mappings are still draft
+mappings from the board fragment, not independently verified wiring.
+The PHY binding (Documentation/devicetree/bindings/phy/qcom,sc8280xp-qmp-ufs-phy.yaml)
+requires both analog supply references. Checking their identity prevents
+silent drift but does not establish correct voltages, sequencing, upstream
+battery input or firmware ownership. No hardware status is changed.
