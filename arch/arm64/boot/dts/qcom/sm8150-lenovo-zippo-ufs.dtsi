@@ -5,6 +5,7 @@
  * Zippo-specific wiring, upstream battery supply and RPMh votes are unverified.
  */
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 
 / {
 	/*
@@ -61,10 +62,16 @@
 			regulator-max-microvolt = <880000>;
 		};
 		zippo_l9a: ldo9 {
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
 		};
 		zippo_l10a: ldo10 {
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
 			regulator-min-microvolt = <2504000>;
 			regulator-max-microvolt = <2960000>;
 		};

@@ -22,6 +22,25 @@ jobs:
           mkdir -p out/zippo
           gcc -E -nostdinc -undef -D__DTS__ -x assembler-with-cpp -I include -I scripts/dtc/include-prefixes arch/arm64/boot/dts/qcom/sm8150-lenovo-zippo.dts -o out/zippo/zippo.pp.dts
           dtc -I dts -O dtb -o out/zippo/zippo.dtb out/zippo/zippo.pp.dts
+      - name: Check disabled UFS host supply load configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          dtb=out/zippo/zippo.dtb
+          group=/soc/rsc@18200000/regulators-zippo-a
+          host=/soc/ufshc@1d84000
+          for node in "$group" "$host"; do
+            test "$(fdtget -t s "$dtb" "$node" status)" = disabled
+          done
+          check_load() {
+            local rail=$1 supply=$2 load=$3
+            # RPMH_REGULATOR_MODE_LPM and RPMH_REGULATOR_MODE_HPM
+            test "$(fdtget -t u "$dtb" "$group/$rail" regulator-allowed-modes)" = "1 3"
+            fdtget "$dtb" "$group/$rail" regulator-allow-set-load >/dev/null
+            test "$(fdtget -t u "$dtb" "$host" "$supply-max-microamp")" = "$load"
+          }
+          check_load ldo9 vccq 700000
+          check_load ldo10 vcc 750000
       - name: Check draft UFS PHY voltage constraints
         shell: bash
         run: |

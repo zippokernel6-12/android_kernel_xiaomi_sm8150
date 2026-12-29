@@ -256,7 +256,7 @@ The downstream BOB starts with a 3312 mV request and PASS mode.
 the actual output in bypass. At the lowest selectable BOB setting
 the proposed USB L2A output (3072 mV) exceeds its input by 40 mV.
 Verify the operating mode, input and dropout margin before enabling
-that path. The MTP and HDK examples use VPH_PWR for all three inputs.
+that path. The three upstream inputs remain unverified for Zippo.
 Physical Zippo wiring and firmware ownership still need confirmation.
 
 To inspect a pre-existing, complete text snapshot from the original
@@ -271,3 +271,33 @@ shown. Missing names, zero readings and absent consumers do not prove
 physical disconnection. A snapshot cannot establish suspend retention
 or firmware votes. No device access or original image is required by
 the reader. Review the filtered JSON before sharing it.
+
+## UFS host load votes and VCC startup
+
+The [LineageOS Lenovo regulator definitions](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/arch/arm64/boot/dts/qcom/sm8150-regulator.dtsi#L285-L320)
+and [host description](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/arch/arm64/boot/dts/qcom/sm8150-mtp.dtsi#L283-L300)
+give the following values in microamps:
+
+| Supply | Provider | Host maximum | HPM threshold |
+| --- | --- | ---: | ---: |
+| VCCQ | L9A (PMIC5 NLDO) | 700000 | 30000 |
+| VCC | L10A (PMIC5 PLDO) | 750000 | 10000 |
+
+The [RPMh driver](drivers/regulator/qcom-rpmh-regulator.c) has matching
+thresholds. Its optimum-mode callback uses aggregate load. Without load
+permission and an allowed mode mask, [drms_uA_update](drivers/regulator/core.c)
+can return success without changing mode. The draft now permits LPM and
+HPM for these two rails. The group and host remain disabled. No initial
+mode, proxy vote, or voltage change is implied.
+
+The [downstream parser](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/drivers/scsi/ufs/ufshcd-pltfrm.c#L195-L215)
+reads 2504–2950 mV for VCC. With low-voltage support declared, the
+[downstream core](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/drivers/scsi/ufs/ufshcd.c#L9844-L9850)
+requests 2950 mV before low-voltage mode. Its
+[transition](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/drivers/scsi/ufs/ufshcd.c#L8562-L8596)
+requires a device reporting UFS 3.0 or newer and cycles VCC during
+initialization. The 6.12 PLDO table offers 2944 and 2952 mV around that
+request. Neither is an established substitute. Keep the provider bounds
+unchanged and verify the actual device revision and startup requirements
+before activation. The L9A reference-clock and S8C parent load votes
+also remain unresolved. A supply phandle alone does not reproduce them.
