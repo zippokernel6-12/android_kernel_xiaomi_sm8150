@@ -768,11 +768,12 @@ config TOUCHSCREEN_PENMOUNT
 
 config TOUCHSCREEN_FT3518
 	tristate "FocalTech FT3518 five-contact I2C touchscreen"
-	depends on I2C
+	depends on I2C && GPIOLIB && REGULATOR
 	select REGMAP_I2C
 	help
 	  Read application-mode touch frames from an FT3518 configured for
-	  five contacts. The board must handle power and reset sequencing.
+	  five contacts. Device Tree clients require both supplies and a
+	  reset GPIO; other clients must be powered and reset by the board.
 	  This driver does not program firmware or enter the bootloader.
 
 	  To build as a module, choose M here. The module is called ft3518.

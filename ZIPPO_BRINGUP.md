@@ -491,3 +491,52 @@ constraints. L5A is also shared with USB. Confirm aggregate load votes,
 mode permissions, refgen, GDSC and sequencing before activation.
 The panel's own VDD and VDDIO remain disconnected. No GPIO output
 level, power-on vote or wake interrupt is requested by this change.
+
+### Disabled FT3518 board integration
+
+The pinned Lenovo Zippo overlay places FT3518 at 0x38 on QUP SE17
+(0xc80000, IRQ 373, GCC QUPV3 wrap2 S0). The 6.12 SoC names this
+bus i2c17. The source interrupt 0x2002 has falling-edge trigger bits;
+the target uses IRQ_TYPE_EDGE_FALLING without the legacy IRQ flag
+bits. Downstream focaltech_core.c drives reset 54 low for 20 ms then
+high, waits 200 ms and polls the application ID at 100 ms intervals.
+The new OF probe requests the two real regulators, asserts/deasserts
+the active-low reset and checks both ID bytes without entering boot
+or update mode. Devres unwinds the reset and supply votes on failure
+or unbind. Non-DT clients still require external power/reset.
+The pressure byte and zero-to-0x3f fallback follow the Lenovo report
+code; no FOD touch-major or gesture semantics are emulated.
+
+The downstream vdd and vcc_i2c references are PM8150L L9 (L9C)
+and PM8150 L14 (L14A). Their regulator constraints are 2704000–2960000
+and 1800000–1880000 uV, respectively. The driver requests 2600000–
+3300000 uV plus 15000 uA for analog and 1800000 uV for I/O.
+The 6.12 RPMh PLDO tables support these ranges and L9C's 10000 uA
+HPM threshold. L9C's vdd-l9-l10 parent is not established by the
+Lenovo source. L14A shares its input group with L12A and its output
+with the display. Retain the disabled RPMh groups; do not copy the
+legacy L14A proxy vote or assume panel/touch sequencing. The coordinate
+sizes encode the inclusive 1080/2340 downstream maxima, not a measured
+sensor coordinate range. Both the bus and controller remain disabled,
+as do the QUP wrapper, GPI DMA and all display nodes. Do not add a DSX
+client until selection, IRQ handling, and RMI4 reset support are resolved
+(the inspected 6.12 rmi_i2c.c does not use reset-gpios).
+
+Android: the pinned common init/init.lenovo.rc, sepolicy/vendor/
+genfs_contexts and common.mk expect legacy touch gesture sysfs and
+panel0-hbm, including vendor.lineage touch and fingerprint services.
+Application-mode multitouch/pressure does not provide these interfaces.
+No permissions or HAL workarounds are added. Suspend/resume, gesture
+wake, FOD, panel pairing and firmware remain open.
+
+Read-only interface comparison: raphael-6-12/android_hardware_qcom_display_sm8150
+derp-17 at 0a3987cd7ed6173afccbba1f69356d5f27c66698 contains
+015b3f78b41ce0698ae762add27de45571319eb2 (FOD z-order handling),
+22bb67e9e302cf0aadcb51d239e34146d6bd2b92 (DRM post-processing
+build flag), and 4b8e228dc9face12cdcbe26d845c37fc2742673e (linear
+NV12 decoder output selection). Lenovo Common selects TARGET_USES_FOD_ZPOS
+and the 6.12 SDE plane handler already interprets FOD_PRESSED_LAYER_ZORDER.
+This is a potential HAL integration issue, not evidence of Zippo panel
+or touch behavior. The target defconfig enables DMABUF_ION_COMPAT;
+codec output format and DRM post-processing still need a full userspace
+build comparison. No Raphael code, hardware data or blob was used.

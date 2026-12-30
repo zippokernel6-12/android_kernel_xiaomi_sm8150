@@ -123,6 +123,41 @@ jobs:
               nt37700) test "${values[*]}" = "1080 2340 60 1094000000 100 100 10 8 4 4" ;;
             esac
           done
+      - name: Verify disabled FT3518 touch resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          dtb=out/zippo/zippo.dtb
+          wrapper=/soc/geniqup@cc0000
+          bus="$wrapper/i2c@c80000"
+          touch="$bus/touchscreen@38"
+          a=/soc/rsc@18200000/regulators-zippo-a
+          c=/soc/rsc@18200000/regulators-zippo-c
+          for node in "$wrapper" "$bus" "$touch" "$a" "$c" /soc/dma-controller@c00000; do
+            test "$(fdtget -t s "$dtb" "$node" status)" = disabled
+          done
+          test "$(fdtget -t s "$dtb" "$touch" compatible)" = focaltech,ft3518
+          value() { fdtget -t u "$dtb" "$1" "$2"; }
+          tlmm_path=/soc/pinctrl@3100000
+          tlmm=$(value "$tlmm_path" phandle)
+          test "$(value "$touch" reg)" = 56
+          test "$(value "$touch" interrupts)" = "122 2"
+          test "$(value "$touch" interrupt-parent)" = "$tlmm"
+          test "$(value "$touch" reset-gpios)" = "$tlmm 54 1"
+          test "$(value "$touch" pinctrl-0)" = "$(value "$tlmm_path/zippo-touch-default-state" phandle)"
+          test "$(value "$touch" vdd-supply)" = "$(value "$c/ldo9" phandle)"
+          test "$(value "$touch" iovcc-supply)" = "$(value "$a/ldo14" phandle)"
+          test "$(value "$touch" touchscreen-size-x)" = 1081
+          test "$(value "$touch" touchscreen-size-y)" = 2341
+          test "$(value "$c/ldo9" regulator-min-microvolt)" = 2704000
+          test "$(value "$c/ldo9" regulator-max-microvolt)" = 2960000
+          test "$(value "$a/ldo14" regulator-min-microvolt)" = 1800000
+          test "$(value "$a/ldo14" regulator-max-microvolt)" = 1880000
+          test "$(value "$c/ldo9" regulator-allowed-modes)" = "1 3"
+          fdtget "$dtb" "$c/ldo9" regulator-allow-set-load >/dev/null
+          while IFS= read -r child; do
+            test "$(fdtget -t s "$dtb" "$bus/$child" status)" = disabled
+          done < <(fdtget -l "$dtb" "$bus")
       - name: Verify translated panel command packets
         run: python3 scripts/zippo/check_display.py out/zippo/zippo.dtb
       - name: Check disabled UFS host supply load configuration

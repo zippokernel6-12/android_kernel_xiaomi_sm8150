@@ -106,3 +106,4 @@
 #include "sm8150-lenovo-zippo-usb.dtsi"
 #include "sm8150-lenovo-zippo-ufs.dtsi"
 #include "sm8150-lenovo-zippo-display.dtsi"
+#include "sm8150-lenovo-zippo-touch.dtsi"

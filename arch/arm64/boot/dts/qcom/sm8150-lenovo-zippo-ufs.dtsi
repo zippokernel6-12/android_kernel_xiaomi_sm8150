@@ -79,6 +79,12 @@
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 		};
+
+		/* Shared panel/touch I/O supply; group remains disabled. */
+		zippo_l14a: ldo14 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1880000>;
+		};
 	};
 
 	zippo_regulators_c: regulators-zippo-c {
@@ -101,6 +107,15 @@
 		zippo_l3c: ldo3 {
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
+		};
+
+		/* Touch analog supply; vdd-l9-l10 input is unverified. */
+		zippo_l9c: ldo9 {
+			regulator-min-microvolt = <2704000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
 		};
 	};
 };
