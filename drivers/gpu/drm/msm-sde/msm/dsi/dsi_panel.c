@@ -982,7 +982,14 @@ static int dsi_panel_update_dc_backlight(struct dsi_panel *panel, u32 bl_lvl)
 	bool at_threshold = panel->dc_applied;
 	int rc;
 
+	if (bl->nt37700_hbm_restore_dbv && bl_lvl > 0xffff)
+		return -EINVAL;
+
 	panel->dc_bl = bl_lvl;
+
+	/* NT37700 HBM owns the DBV register until the HBM-off sequence. */
+	if (bl->nt37700_hbm_restore_dbv && panel->hbm_enabled)
+		return 0;
 
 	if (panel->dc_user && bl_lvl && bl_lvl <= bl->dc_threshold &&
 	    !panel->hbm_user && !panel->hbm_auto && !panel->fod_hbm_active &&
@@ -1054,6 +1061,24 @@ int dsi_panel_set_fod_hbm(struct dsi_panel *panel, bool status)
 	return rc;
 }
 
+static int dsi_panel_nt37700_restore_dbv(struct dsi_panel *panel)
+{
+	const u8 dim_enable = 0x28;
+	ssize_t ret;
+	int rc;
+
+	/* Lenovo restores the saved DBV before re-enabling dimming. */
+	rc = dsi_panel_update_backlight(panel, panel->dc_bl);
+	if (rc < 0)
+		return rc;
+
+	msleep(25);
+	ret = mipi_dsi_dcs_write(&panel->mipi_device,
+				 MIPI_DCS_WRITE_CONTROL_DISPLAY,
+				 &dim_enable, sizeof(dim_enable));
+	return ret < 0 ? ret : 0;
+}
+
 /*
  * User high brightness mode (sunlight readability), from the panel's
  * qcom,mdss-dsi-dispparam-hbm-{on,off}-command sets as on stock. The panel
@@ -1071,7 +1096,8 @@ static int dsi_panel_apply_hbm(struct dsi_panel *panel)
 		return 0;
 
 	if (!panel->cur_mode || !panel->cur_mode->priv_info ||
-	    !panel->cur_mode->priv_info->cmd_sets[type].count)
+	    !panel->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_DISP_HBM_ON].count ||
+	    !panel->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_DISP_HBM_OFF].count)
 		return -EOPNOTSUPP;
 
 	rc = dsi_panel_tx_cmd_set(panel, type, false);
@@ -1079,6 +1105,12 @@ static int dsi_panel_apply_hbm(struct dsi_panel *panel)
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_DISP_HBM_%s cmd, rc=%d\n",
 			panel->name, want ? "ON" : "OFF", rc);
 		return rc;
+	}
+
+	if (!want && panel->bl_config.nt37700_hbm_restore_dbv) {
+		rc = dsi_panel_nt37700_restore_dbv(panel);
+		if (rc)
+			return rc;
 	}
 
 	panel->hbm_enabled = want;
@@ -3870,6 +3902,12 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 
 	panel->bl_config.bl_inverted_dbv = utils->read_bool(utils->data,
 		"qcom,mdss-dsi-bl-inverted-dbv");
+
+	panel->bl_config.nt37700_hbm_restore_dbv = utils->read_bool(utils->data,
+		"lenovo,nt37700-hbm-restore-dbv");
+	/* Initial saved DBV in the Lenovo HBM helper, until a real update. */
+	if (panel->bl_config.nt37700_hbm_restore_dbv)
+		panel->dc_bl = 0xff;
 
 	if (dsi_panel_parse_fod_dim_lut(panel, utils))
 		DSI_DEBUG("[%s] no FOD dim LUT\n", panel->name);

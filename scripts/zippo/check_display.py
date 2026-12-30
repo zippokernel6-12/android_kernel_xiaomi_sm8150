@@ -12,7 +12,11 @@ SOURCE = {
     "smd639-on": "6a6b62800d492faa66f3f7a5fc3e98938276d33ad8a70280e5da58e6ce0977e3",
     "smd639-off": "ba5b871899d0a3fbe9aa2e9ce54eb51618d8d934c02f49a556d3782ca8c496ce",
     "nt37700-on": "3ea5972a2ac432fdb13451c9b3654b88d380f97830f3bf20f21009207b9169e9",
-    "nt37700-off": "21e6e9bd29526b1cbca9826713c64609dde31c03a70eacd05684378f03531148"
+    "nt37700-off": "21e6e9bd29526b1cbca9826713c64609dde31c03a70eacd05684378f03531148",
+    "smd639-dispparam-hbm-on": "a33008302a5cc1ddc73d65f9d25604145d3beaf8a8c6b216c473aa23a0cfdfd8",
+    "smd639-dispparam-hbm-off": "95204b09edb7beef96e77649cc29b910239bd7b79be047acc51cdd97ef85fae0",
+    "nt37700-dispparam-hbm-on": "9f9fe3a87116b9a64f2a89a3fe1560982398a529f3d0d585a489c3669ab0475a",
+    "nt37700-dispparam-hbm-off": "39b89d71c45340348eaced8f40ad9b24381f3515637d5389e13158d54d2fdf2d",
 }
 BATCH = 1 << 6
 PANEL_MAX = {"smd639": 1023, "nt37700": 2047}
@@ -69,20 +73,25 @@ def check_backlight(dtb):
             ["fdtget", "-p", dtb, node], text=True).splitlines()
         if "qcom,mdss-dsi-bl-inverted-dbv" not in props:
             raise ValueError(f"{variant}: missing high-byte-first DBV")
+        restore = "lenovo,nt37700-hbm-restore-dbv" in props
+        if restore != (variant == "nt37700"):
+            raise ValueError(f"{variant}: wrong HBM DBV restore flag")
         print(f"{variant}: verified brightness, dimensions and FOD LUT")
 
 
 def check(dtb):
     check_backlight(dtb)
     for key, expected in SOURCE.items():
-        variant, action = key.split("-")
+        variant, action = key.split("-", 1)
         node = (f"/soc/display-subsystem@ae00000/zippo-{variant}"
                 "/qcom,mdss-dsi-display-timings/timing")
         prop = f"qcom,mdss-dsi-{action}-command"
         state = subprocess.check_output(
             ["fdtget", "-t", "s", dtb, node, prop + "-state"], text=True)
-        if state.strip() != "dsi_lp_mode":
-            raise ValueError(f"{key}: expected low-power mode")
+        expected_state = ("dsi_hs_mode" if action == "dispparam-hbm-off"
+                          else "dsi_lp_mode")
+        if state.strip() != expected_state:
+            raise ValueError(f"{key}: expected {expected_state}")
         raw = subprocess.check_output(
             ["fdtget", "-t", "bx", dtb, node, prop], text=True)
         data = bytes(int(x, 16) for x in raw.split())

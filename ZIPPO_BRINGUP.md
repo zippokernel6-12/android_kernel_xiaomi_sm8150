@@ -608,3 +608,36 @@ commands, rather than reporting success for an empty command set.
 Existing supported command paths are unchanged. The DTB display
 check validates the exact brightness limits, physical dimensions,
 alpha LUT, and DBV inversion flag for both disabled profiles.
+
+### Inactive normal HBM and NT37700 DBV restore
+
+The pinned Lenovo command-mode panel files supply normal HBM on/off
+packets and their LP/HS states. Convert their last-command marker to
+the 6.12 SDE batch flag as for the normal initialization commands.
+The SMD639 commands only switch DCS control display (0x53). NT37700
+switches its page and B4 table and writes maximum HBM DBV 0x0fff.
+The normal HBM off table restores the page/B4 table only. The pinned
+Lenovo drm_mipi_dsi.c brightness-HBM helper then restores the last
+normal DBV, waits 25 ms and writes 0x53 = 0x28 to enable dimming.
+
+Scope the NT37700 extension to lenovo,nt37700-hbm-restore-dbv on the
+inactive Tianma panel. Use the existing per-panel scaled DBV cache
+(initial 0xff as in Lenovo), keep updating it but suppress physical DBV
+writes while normal HBM holds the register. After successful off
+packets, send the cached DBV using the existing high-byte-first panel
+option, wait 25 ms, then restore 0x53. Failures are returned and do not
+mark normal HBM off; a subsequent off request can retry. Both normal
+HBM command sets must exist before sending either. No generic DCS
+helper or other panel's brightness behavior is changed.
+
+The legacy panel0-hbm backlight supports distinct fingerprint and
+sunlight requests (including a future-on request); its global
+suppression flag is set for fingerprint requests, not sunlight.
+The new scope protects the normal HBM register from a normal DBV
+update; it does not claim compatibility with that legacy ABI. FOD
+command sets, doze, DC and the Android fingerprint/HBM HAL mapping
+remain unported. Panel selection, hardware sequencing, partial
+command-write recovery and the actual display remain unverified.
+Both profiles stay disabled and unlinked. The compiled DTB checker
+compares the four additional normal HBM packet digests, LP/HS states
+and the per-panel restore flag with the pinned source.

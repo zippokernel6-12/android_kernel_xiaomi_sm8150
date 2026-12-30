@@ -152,6 +152,16 @@
 					05 00 00 00 23 00 01 28
 					05 00 00 00 78 00 01 10
 				];
+
+				qcom,mdss-dsi-dispparam-hbm-on-command-state = "dsi_lp_mode";
+				qcom,mdss-dsi-dispparam-hbm-on-command = [
+					15 00 00 00 00 00 02 53 e0
+				];
+
+				qcom,mdss-dsi-dispparam-hbm-off-command-state = "dsi_hs_mode";
+				qcom,mdss-dsi-dispparam-hbm-off-command = [
+					15 00 00 00 00 00 02 53 20
+				];
 			};
 		};
 	};
@@ -174,6 +184,7 @@
 		qcom,mdss-brightness-max-level = <2047>;
 		/* Lenovo sends the high DBV byte first; 6.12 DCS sends low first. */
 		qcom,mdss-dsi-bl-inverted-dbv;
+		lenovo,nt37700-hbm-restore-dbv;
 		qcom,disp-fod-dim-lut = <
 			0 0xff
 			1 0xee
@@ -306,6 +317,22 @@
 				qcom,mdss-dsi-off-command = [
 					05 00 00 00 14 00 01 28
 					05 00 00 00 78 00 01 10
+				];
+
+				qcom,mdss-dsi-dispparam-hbm-on-command-state = "dsi_lp_mode";
+				qcom,mdss-dsi-dispparam-hbm-on-command = [
+					15 00 00 00 00 00 02 53 20
+					39 00 00 00 00 00 06 f0 55 aa 52 08 00
+					39 00 00 00 00 00 1f b4 00 00 00 00 00 00 00 00 00 00 47 47
+					47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47
+					39 00 00 00 00 00 03 51 0f ff
+				];
+
+				qcom,mdss-dsi-dispparam-hbm-off-command-state = "dsi_hs_mode";
+				qcom,mdss-dsi-dispparam-hbm-off-command = [
+					39 00 00 00 00 00 06 f0 55 aa 52 08 00
+					39 00 00 00 00 00 1f b4 98 77 55 44 33 33 33 33 33 33 30 52
+					35 03 e6 e6 c9 c9 ac ac ac ac ac ac ac ac ac ac ac 84
 				];
 			};
 		};
