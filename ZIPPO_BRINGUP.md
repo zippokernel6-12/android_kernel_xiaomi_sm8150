@@ -301,3 +301,28 @@ request. Neither is an established substitute. Keep the provider bounds
 unchanged and verify the actual device revision and startup requirements
 before activation. The L9A reference-clock and S8C parent load votes
 also remain unresolved. A supply phandle alone does not reproduce them.
+
+## Touch and display inventory
+
+The [Zippo overlay](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/arch/arm64/boot/dts/qcom/lenovo-zippo-sm8150-mtp-overlay.dts)
+includes both the common display list and the final board overrides.
+Use the following paths at that same Lenovo kernel revision.
+
+- `arch/arm64/boot/dts/qcom/lenovo-sm8150-overlay/zippo/lenovo-zippo.dtsi`
+  lists Synaptics DSX at 0x20 and FocalTech FTS at 0x38 on SE17 I2C.
+  Both reference TLMM 54 for reset and 122 for IRQ. Do not instantiate
+  both clients. The Goodix fingerprint include is not evidence of GT9886 touch.
+- `arch/arm64/configs/vendor/lenovo/zippo.config` selects both driver
+  families. The downstream `drivers/input/touchscreen/synaptics_dsx/synaptics_dsx_core.c`
+  handles RMI4 F11 and F12. Build the corresponding 6.12 input functions
+  and I2C transport in [rmi4](drivers/input/rmi4/Makefile) without a DT client.
+  This does not establish gesture, firmware or reset compatibility.
+- The [6.12 binding](Documentation/devicetree/bindings/input/syna,rmi4.yaml)
+  uses `syna,rmi4-i2c`. The transport requests vdd and vio, while DSX names
+  avdd and vdd. Confirm rail mapping, sequencing, IRQ polarity and the fitted
+  controller before binding. FTS alone does not identify an EDT-compatible chip.
+- `arch/arm64/boot/dts/qcom/lenovo-sm8150/common/sm8150-sde-display.dtsi`
+  adds SMD639 and Tianma NT37700 command-mode panels. The shared list does
+  not establish which panel is fitted or validate the inherited EA8076
+  command sequence. Verify panel selection, DSI timing, reset and supplies
+  before adding a panel endpoint. No touch or display power changes here.
