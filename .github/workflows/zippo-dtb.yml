@@ -57,6 +57,44 @@ jobs:
           pll=$(value "$phy" phandle)
           test "$(value "$primary" clocks)" = "$pll 0 $pll 1"
           test "$(fdtget -t s "$dtb" "$primary" clock-names)" = "pll_byte_mclk pll_dsi_mclk"
+          tlmm=/soc/pinctrl@3100000
+          active="$tlmm/zippo-dsi-active-state"
+          sleep_state="$tlmm/zippo-dsi-sleep-state"
+          te="$tlmm/zippo-te-state"
+          test "$(fdtget -t s "$dtb" "$primary" pinctrl-names)" = "panel_active panel_suspend"
+          test "$(value "$primary" pinctrl-0)" = "$(value "$active" phandle) $(value "$te" phandle)"
+          test "$(value "$primary" pinctrl-1)" = "$(value "$sleep_state" phandle) $(value "$te" phandle)"
+          for state in "$active" "$sleep_state"; do
+            test "$(fdtget -t s "$dtb" "$state" pins)" = "gpio6 gpio7"
+            test "$(fdtget -t s "$dtb" "$state" function)" = gpio
+          done
+          test "$(value "$active" drive-strength)" = 8
+          fdtget "$dtb" "$active" bias-disable >/dev/null
+          test "$(value "$sleep_state" drive-strength)" = 2
+          fdtget "$dtb" "$sleep_state" bias-pull-down >/dev/null
+          test "$(fdtget -t s "$dtb" "$te" pins)" = gpio8
+          test "$(fdtget -t s "$dtb" "$te" function)" = mdp_vsync
+          test "$(value "$primary" qcom,platform-te-gpio)" = "$(value "$tlmm" phandle) 8 0"
+          test "$(value "$ctrl" interrupt-parent)" = "$(value "$mdss" phandle)"
+          test "$(value "$ctrl" interrupts)" = 4
+          for bus in i2c spi; do
+            test "$(fdtget "$dtb" "/soc/geniqup@8c0000/$bus@898000" status)" = disabled
+          done
+          check_dsi_rail() {
+            local node=$1 kind=$2 name=$3 group=$4 ldo=$5 uv=$6 load=$7 ufs_prop=$8
+            local provider="/soc/rsc@18200000/regulators-zippo-$group"
+            local entry="$node/qcom,$kind-supply-entries/$name"
+            test "$(fdtget "$dtb" "$provider" status)" = disabled
+            test "$(value "$node" "$name-supply")" = "$(value "$provider/$ldo" phandle)"
+            test "$(value "$node" "$name-supply")" = "$(value /soc/phy@1d87000 "$ufs_prop")"
+            test "$(fdtget -t s "$dtb" "$entry" qcom,supply-name)" = "$name"
+            test "$(value "$entry" qcom,supply-min-voltage)" = "$uv"
+            test "$(value "$entry" qcom,supply-max-voltage)" = "$uv"
+            test "$(value "$entry" qcom,supply-enable-load)" = "$load"
+            test "$(value "$entry" qcom,supply-disable-load)" = 0
+          }
+          check_dsi_rail "$ctrl" ctrl vdda-1p2 c ldo3 1200000 21800 vdda-pll-supply
+          check_dsi_rail "$phy" phy vdda-0p9 a ldo5 880000 36000 vdda-phy-supply
           for rail in vddio vdd; do
             test "$(fdtget -t s "$dtb" "$rails/$rail" qcom,supply-name)" = "$rail"
             for limit in min max; do

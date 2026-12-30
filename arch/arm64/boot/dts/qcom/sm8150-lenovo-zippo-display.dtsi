@@ -3,7 +3,7 @@
  * Panel command data copyright (c) 2016-2017, The Linux Foundation.
  * All rights reserved.
  * Zippo command-mode timing candidates. See ZIPPO_BRINGUP.md for sources.
- * No active driver binding, connected supplies or default panel.
+ * Disabled consumers and regulator groups. No default panel.
  */
 &mdss {
 	status = "disabled";
@@ -12,6 +12,9 @@
 	zippo-dsi-primary {
 		status = "disabled";
 		label = "primary";
+		pinctrl-names = "panel_active", "panel_suspend";
+		pinctrl-0 = <&zippo_dsi_active &zippo_te>;
+		pinctrl-1 = <&zippo_dsi_sleep &zippo_te>;
 		clocks = <&mdss_dsi0_phy 0>, <&mdss_dsi0_phy 1>;
 		clock-names = "pll_byte_mclk", "pll_dsi_mclk";
 		qcom,dsi-ctrl = <&mdss_dsi0>;
@@ -249,6 +252,17 @@
 		 <&dispcc DISP_CC_MDSS_ESC0_CLK>;
 	clock-names = "byte_clk", "byte_clk_rcg", "byte_intf_clk",
 		      "pixel_clk", "pixel_clk_rcg", "esc_clk";
+
+	vdda-1p2-supply = <&zippo_l3c>;
+	qcom,ctrl-supply-entries {
+		vdda-1p2 {
+			qcom,supply-name = "vdda-1p2";
+			qcom,supply-min-voltage = <1200000>;
+			qcom,supply-max-voltage = <1200000>;
+			qcom,supply-enable-load = <21800>;
+			qcom,supply-disable-load = <0>;
+		};
+	};
 };
 
 &mdss_dsi0_phy {
@@ -268,4 +282,39 @@
 		00 00 8a 8a
 	];
 	qcom,platform-strength-ctrl = [55 03 55 03 55 03 55 03 55 00];
+
+	vdda-0p9-supply = <&zippo_l5a>;
+	qcom,phy-supply-entries {
+		vdda-0p9 {
+			qcom,supply-name = "vdda-0p9";
+			qcom,supply-min-voltage = <880000>;
+			qcom,supply-max-voltage = <880000>;
+			qcom,supply-enable-load = <36000>;
+			qcom,supply-disable-load = <0>;
+		};
+	};
+};
+
+&tlmm {
+	zippo_dsi_active: zippo-dsi-active-state {
+		pins = "gpio6", "gpio7";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	zippo_dsi_sleep: zippo-dsi-sleep-state {
+		pins = "gpio6", "gpio7";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	/* Lenovo keeps TE muxed to MDP in both panel states. */
+	zippo_te: zippo-te-state {
+		pins = "gpio8";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
 };

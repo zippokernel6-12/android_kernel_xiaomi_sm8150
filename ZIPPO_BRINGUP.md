@@ -465,3 +465,29 @@ No dyn_refresh_base was identified in the checked Lenovo resource
 tables. Do not attempt dynamic refresh. Confirm PLL spread-spectrum
 settings, GDSC and rail sequencing, pinctrl and interrupt routing
 before any activation. No regulator, panel or DSI host is enabled.
+
+### Display pins, interrupt routing and shared PHY supplies
+
+At Lenovo revision 5ec6f5cefe75eb3983a8413cb63a2718f64f4c20 in
+arch/arm64/boot/dts/qcom, sm8150-sde-display.dtsi selects the two
+panel states defined by sm8150-pinctrl.dtsi. The 6.12 panel driver
+looks them up on the display parent. TLMM 6 and 7 use GPIO at 8 mA
+without bias when active and 2 mA with pull-down during suspend.
+Keep I2C6 and SPI6 disabled because their default states overlap.
+Both TE states use GPIO 8 muxed to mdp_vsync with a 2 mA pull-down.
+Do not enable TE-based ESD checks until IRQ handoff and mux restore
+are verified on hardware.
+
+The downstream sm8150-sde.dtsi controller interrupt starts with index
+4. Retain the single cell in sm8150.dtsi for the MDSS interrupt domain.
+The [SDE IRQ code](drivers/gpu/drm/msm-sde/msm/sde/sde_core_irq.c)
+uses irq_domain_xlate_onecell. Confirm that the eventual SDE master
+registers its domain on the actual parent before enabling DSI.
+
+The same downstream controller and PHY entries request L3C at 1.2 V
+and 21800 uA, and L5A at 880 mV and 36000 uA respectively. Reference
+the existing disabled UFS regulator groups without changing provider
+constraints. L5A is also shared with USB. Confirm aggregate load votes,
+mode permissions, refgen, GDSC and sequencing before activation.
+The panel's own VDD and VDDIO remain disconnected. No GPIO output
+level, power-on vote or wake interrupt is requested by this change.
