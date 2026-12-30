@@ -48,11 +48,11 @@ jobs:
             FS_ENCRYPTION FS_ENCRYPTION_INLINE_CRYPT; do
             grep -Fx "CONFIG_${option}=y" out/.config
           done
-      - name: Verify built-in Synaptics RMI4 touch support
+      - name: Verify built-in Synaptics and FocalTech touch support
         shell: bash
         run: |
           set -euo pipefail
-          for option in RMI4_CORE RMI4_I2C RMI4_F11 RMI4_F12 RMI4_2D_SENSOR; do
+          for option in RMI4_CORE RMI4_I2C RMI4_F11 RMI4_F12 RMI4_2D_SENSOR TOUCHSCREEN_FT3518 REGMAP_I2C; do
             grep -Fx "CONFIG_${option}=y" out/.config
           done
       - name: Build matching Zippo DTB

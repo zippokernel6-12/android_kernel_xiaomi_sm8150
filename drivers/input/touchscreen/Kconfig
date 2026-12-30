@@ -766,6 +766,17 @@ config TOUCHSCREEN_PENMOUNT
 	  To compile this driver as a module, choose M here: the
 	  module will be called penmount.
 
+config TOUCHSCREEN_FT3518
+	tristate "FocalTech FT3518 five-contact I2C touchscreen"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Read application-mode touch frames from an FT3518 configured for
+	  five contacts. The board must handle power and reset sequencing.
+	  This driver does not program firmware or enter the bootloader.
+
+	  To build as a module, choose M here. The module is called ft3518.
+
 config TOUCHSCREEN_EDT_FT5X06
 	tristate "EDT FocalTech FT5x06 I2C Touchscreen support"
 	depends on I2C

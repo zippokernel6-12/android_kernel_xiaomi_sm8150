@@ -326,3 +326,25 @@ Use the following paths at that same Lenovo kernel revision.
   not establish which panel is fitted or validate the inherited EA8076
   command sequence. Verify panel selection, DSI timing, reset and supplies
   before adding a panel endpoint. No touch or display power changes here.
+
+### FT3518 application-mode input
+
+At the Lenovo revision linked above, see
+[the FocalTech configuration](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/drivers/input/touchscreen/focaltech_touch/focaltech_config.h)
+and adjacent focaltech_common.h, focaltech_core.h and focaltech_core.c.
+They select FT3518, check 0x54/0x52 at 0xa3/0x9f and read register zero
+for a three-byte header plus six bytes per contact. Zippo specifies five
+contacts. The [input driver](drivers/input/touchscreen/ft3518.c) rejects
+invalid slots and inconsistent active counts before emitting a frame.
+It assumes a complete contact snapshot and releases omitted slots.
+Validate these assumptions against real frames, including a final lift.
+
+Both Lenovo panel files in the common directory above describe 1080 x 2340
+at 60 Hz. The Tianma firmware filename and downstream panel selection
+check are clues only. Confirm the bootloader panel choice and touch ID
+together. No firmware, legacy overlay or panel commands were imported.
+
+Only the I2C device ID is registered. There is no board client. Power,
+reset, IRQ configuration, coordinate bounds and suspend/resume sequencing
+must be established before instantiation. The 12-bit input range is the
+wire format fallback. No controller writes for tuning or updates are used.
