@@ -1626,11 +1626,11 @@ static int sde_connector_check_update_vhm_cmd(struct drm_connector *connector)
  */
 static void sde_connector_update_fod_hbm(struct drm_connector *connector)
 {
-	static atomic_t effective_status = ATOMIC_INIT(false);
 	struct sde_crtc_state *cstate;
 	struct sde_connector *c_conn;
 	struct dsi_display *display;
 	bool status;
+	int rc;
 
 	c_conn = to_sde_connector(connector);
 	if (c_conn->connector_type != DRM_MODE_CONNECTOR_DSI)
@@ -1646,13 +1646,24 @@ static void sde_connector_update_fod_hbm(struct drm_connector *connector)
 
 	cstate = to_sde_crtc_state(c_conn->encoder->crtc->state);
 	status = cstate->fod_dim_layer != NULL;
-	if (atomic_xchg(&effective_status, status) == status)
-		return;
-
 	dsi_panel_acquire_panel_lock(display->panel);
-	dsi_panel_set_fod_hbm(display->panel, status);
+	if (!display->panel->panel_initialized)
+		goto unlock;
+
+	/* Cache only successful per-display transitions; retry on failure. */
+	if (!display->panel->fod_hbm_retry &&
+	    atomic_read(&display->fod_ui) == status &&
+	    (!status || display->panel->fod_hbm_active))
+		goto unlock;
+
+	rc = dsi_panel_set_fod_hbm(display->panel, status);
+	if (!rc)
+		dsi_display_set_fod_ui(display, status);
+	else
+		pr_warn_ratelimited("FOD HBM transition failed: %d\n", rc);
+
+unlock:
 	dsi_panel_release_panel_lock(display->panel);
-	dsi_display_set_fod_ui(display, status);
 }
 
 int sde_connector_pre_kickoff(struct drm_connector *connector)

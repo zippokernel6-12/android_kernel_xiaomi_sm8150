@@ -641,3 +641,45 @@ command-write recovery and the actual display remain unverified.
 Both profiles stay disabled and unlinked. The compiled DTB checker
 compares the four additional normal HBM packet digests, LP/HS states
 and the per-panel restore flag with the pinned source.
+
+### Inactive FOD HBM and completion notification
+
+The pinned Lenovo SMD639 and NT37700 profiles each provide separate
+HBM-FOD on/off packets. Preserve the SMD639 unlock/register/lock batch
+and the 0x10 ms waits, and the NT37700 page/B4/0x51 sequence. The
+pinned legacy driver uses the LP on and HS off command states. The
+compiled DTB checker verifies all twelve packet digests and states.
+Both panels remain disabled and have no default selection.
+
+The legacy sde_connector_update_fod_hbm() restores normal backlight
+on dim-layer release after calling dsi_panel_set_fod_hbm(false).
+The 6.12 NT37700 path now saves normal DBV during FOD as well as
+normal HBM and sends that saved DBV after FOD off, unless normal HBM
+is requested. Do not copy the 25 ms/0x53 normal-HBM-off tail into the
+FOD-only release: it is not present in the legacy dim-layer path.
+Combined HBM/FOD transitions and dimming remain to be tested on hardware.
+Require paired command sets and retain the prior FOD software state
+when a transfer or restore fails and mark the transition for retry,
+even if the next requested state changes. We cannot infer physical
+state after a partial transfer. Keep both
+Zippo candidates normal-mode-only for FOD; block entry into LP1/LP2 while
+FOD is active or needs retry and reject FOD requests in doze. Doze data is not added.
+Clear the FOD software state on panel off. The SDE connector now
+checks the per-display completion state and updates fod_ui only on a
+successful transition, rather than consuming the transition via a
+shared atomic flag before I/O. Panel disable clears the notification.
+
+Android reference (LineageOS/android_device_lenovo_sm8150-common at
+ad80a6f5272d843ced8c4cd734b35e2ea3a28cac): fingerprint/UdfpsExtension.cpp
+sets FOD_PRESSED_LAYER_ZORDER on touch; kernel plane/CRTC code already
+creates the FOD dim layer. BiometricsFingerprint.cpp sends 1/0 to the
+legacy soc:qcom,dsi-display-primary/hbm to request dim-layer HBM, polls
+fod_ui, then calls the Goodix extension COMMAND_NIT. The 6.12 hbm
+attribute instead controls sunlight HBM, while fod_hbm directly sends
+commands; neither is an identical replacement for the legacy request.
+LiveDisplay separately expects panel0-hbm/brightness. Do not redirect
+Android paths or add permissions until the real display device name,
+request/commit timing, ABI and notification have been validated.
+The two target Android branches and the previous read-only Raphael
+interface comparison remain unchanged. No fingerprint vendor binary,
+TEE interface, panel selection or runtime display function was tested.

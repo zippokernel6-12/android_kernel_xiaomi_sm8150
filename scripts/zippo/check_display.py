@@ -17,6 +17,10 @@ SOURCE = {
     "smd639-dispparam-hbm-off": "95204b09edb7beef96e77649cc29b910239bd7b79be047acc51cdd97ef85fae0",
     "nt37700-dispparam-hbm-on": "9f9fe3a87116b9a64f2a89a3fe1560982398a529f3d0d585a489c3669ab0475a",
     "nt37700-dispparam-hbm-off": "39b89d71c45340348eaced8f40ad9b24381f3515637d5389e13158d54d2fdf2d",
+    "smd639-dispparam-hbm-fod-on": "f242904fba9da23cb1836c891b035ff7184111de0cfac0eff23149d02a89d481",
+    "smd639-dispparam-hbm-fod-off": "939098fcb898ec154d2593c58a5cce14f184a15620f1c08b8261305a7a461a62",
+    "nt37700-dispparam-hbm-fod-on": "9f9fe3a87116b9a64f2a89a3fe1560982398a529f3d0d585a489c3669ab0475a",
+    "nt37700-dispparam-hbm-fod-off": "39b89d71c45340348eaced8f40ad9b24381f3515637d5389e13158d54d2fdf2d",
 }
 BATCH = 1 << 6
 PANEL_MAX = {"smd639": 1023, "nt37700": 2047}
@@ -76,6 +80,8 @@ def check_backlight(dtb):
         restore = "lenovo,nt37700-hbm-restore-dbv" in props
         if restore != (variant == "nt37700"):
             raise ValueError(f"{variant}: wrong HBM DBV restore flag")
+        if "lenovo,zippo-fod-normal-mode-only" not in props:
+            raise ValueError(f"{variant}: FOD must remain normal-mode only")
         print(f"{variant}: verified brightness, dimensions and FOD LUT")
 
 
@@ -88,7 +94,8 @@ def check(dtb):
         prop = f"qcom,mdss-dsi-{action}-command"
         state = subprocess.check_output(
             ["fdtget", "-t", "s", dtb, node, prop + "-state"], text=True)
-        expected_state = ("dsi_hs_mode" if action == "dispparam-hbm-off"
+        expected_state = ("dsi_hs_mode" if action in
+                          ("dispparam-hbm-off", "dispparam-hbm-fod-off")
                           else "dsi_lp_mode")
         if state.strip() != expected_state:
             raise ValueError(f"{key}: expected {expected_state}")

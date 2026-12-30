@@ -162,6 +162,7 @@ struct dsi_backlight_config {
 	u32 bl_dcs_subtype;
 	bool bl_inverted_dbv;
 	bool nt37700_hbm_restore_dbv;
+	bool fod_normal_mode_only;
 	/* digital dimming backlight LUT */
 	struct drm_msm_dimming_bl_lut *dimming_bl_lut;
 	u32 dimming_min_bl;
@@ -400,6 +401,7 @@ struct dsi_panel {
 	bool hbm_auto;
 	/* HBM-FOD owns the panel's HBM bit: hold back user/auto HBM */
 	bool fod_hbm_active;
+	bool fod_hbm_retry;
 	bool doze_enabled;
 	bool doze_applied;
 	bool doze_hbm;

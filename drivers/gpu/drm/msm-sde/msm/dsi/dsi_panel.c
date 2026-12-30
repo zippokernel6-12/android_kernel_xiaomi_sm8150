@@ -987,8 +987,9 @@ static int dsi_panel_update_dc_backlight(struct dsi_panel *panel, u32 bl_lvl)
 
 	panel->dc_bl = bl_lvl;
 
-	/* NT37700 HBM owns the DBV register until the HBM-off sequence. */
-	if (bl->nt37700_hbm_restore_dbv && panel->hbm_enabled)
+	/* NT37700 HBM/FOD owns the DBV register until the off sequence. */
+	if (bl->nt37700_hbm_restore_dbv &&
+	    (panel->hbm_enabled || panel->fod_hbm_active))
 		return 0;
 
 	if (panel->dc_user && bl_lvl && bl_lvl <= bl->dc_threshold &&
@@ -1028,10 +1029,17 @@ int dsi_panel_set_dc(struct dsi_panel *panel, bool status)
 int dsi_panel_set_fod_hbm(struct dsi_panel *panel, bool status)
 {
 	struct dsi_panel_cmd_set *sets;
+	bool old, want_hbm;
 	int rc;
 
 	if (!panel || !panel->cur_mode || !panel->cur_mode->priv_info)
 		return -EINVAL;
+
+	/* Zippo AOD sequencing has not been established. */
+	if (panel->bl_config.fod_normal_mode_only &&
+	    (panel->doze_enabled || panel->power_mode == SDE_MODE_DPMS_LP1 ||
+	     panel->power_mode == SDE_MODE_DPMS_LP2))
+		return -EOPNOTSUPP;
 
 	/* Do not enter a mode without both its enable and disable commands. */
 	sets = panel->cur_mode->priv_info->cmd_sets;
@@ -1039,25 +1047,52 @@ int dsi_panel_set_fod_hbm(struct dsi_panel *panel, bool status)
 	    !sets[DSI_CMD_SET_DISP_HBM_FOD_OFF].count)
 		return -EOPNOTSUPP;
 
-	panel->fod_hbm_active = status;
-	if (status)
-		dsi_panel_refresh_dc(panel);
+	old = panel->fod_hbm_active;
+	want_hbm = panel->hbm_user || panel->hbm_auto;
+
+	if (!status && want_hbm &&
+	    (!sets[DSI_CMD_SET_DISP_HBM_ON].count ||
+	     !sets[DSI_CMD_SET_DISP_HBM_OFF].count))
+		return -EOPNOTSUPP;
+
+	if (status) {
+		panel->fod_hbm_active = true;
+		rc = dsi_panel_refresh_dc(panel);
+		if (rc)
+			goto restore_state;
+	}
 
 	rc = dsi_panel_tx_cmd_set(panel, status ? DSI_CMD_SET_DISP_HBM_FOD_ON :
 				  DSI_CMD_SET_DISP_HBM_FOD_OFF, false);
-	if (rc)
+	if (rc) {
 		DSI_ERR("[%s] failed to send DSI_CMD_SET_DISP_HBM_FOD_%s cmd, rc=%d\n",
 			panel->name, status ? "ON" : "OFF", rc);
-
-	/* HBM-FOD off also clears the panel's HBM bit: restore user HBM */
-	if (!rc && !status) {
-		panel->hbm_enabled = panel->hbm_user || panel->hbm_auto;
-		if (panel->hbm_enabled)
-			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_HBM_ON, false);
-		else
-			rc = dsi_panel_refresh_dc(panel);
+		goto restore_state;
 	}
 
+	if (status) {
+		panel->fod_hbm_retry = false;
+		return 0;
+	}
+
+	/* FOD off clears HBM; restore the requested mode or normal DBV. */
+	if (want_hbm)
+		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_HBM_ON, false);
+	else if (panel->bl_config.nt37700_hbm_restore_dbv)
+		rc = dsi_panel_update_backlight(panel, panel->dc_bl);
+	if (rc)
+		goto restore_state;
+
+	panel->fod_hbm_active = false;
+	panel->hbm_enabled = want_hbm;
+
+	rc = want_hbm ? 0 : dsi_panel_refresh_dc(panel);
+	panel->fod_hbm_retry = !!rc;
+	return rc;
+
+restore_state:
+	panel->fod_hbm_active = old;
+	panel->fod_hbm_retry = true;
 	return rc;
 }
 
@@ -3905,6 +3940,8 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 
 	panel->bl_config.nt37700_hbm_restore_dbv = utils->read_bool(utils->data,
 		"lenovo,nt37700-hbm-restore-dbv");
+	panel->bl_config.fod_normal_mode_only = utils->read_bool(utils->data,
+		"lenovo,zippo-fod-normal-mode-only");
 	/* Initial saved DBV in the Lenovo HBM helper, until a real update. */
 	if (panel->bl_config.nt37700_hbm_restore_dbv)
 		panel->dc_bl = 0xff;
@@ -6336,6 +6373,13 @@ int dsi_panel_set_lp1(struct dsi_panel *panel)
 	if (!panel->panel_initialized)
 		goto exit;
 
+	/* Do not enter unverified Zippo AOD sequencing with active FOD HBM. */
+	if (panel->bl_config.fod_normal_mode_only &&
+	    (panel->fod_hbm_active || panel->fod_hbm_retry)) {
+		rc = -EBUSY;
+		goto exit;
+	}
+
 	/* the doze commands rewrite the panel's control register */
 	panel->hbm_enabled = false;
 	panel->hbm_user = false;
@@ -6387,6 +6431,12 @@ int dsi_panel_set_lp2(struct dsi_panel *panel)
 	mutex_lock(&panel->panel_lock);
 	if (!panel->panel_initialized)
 		goto exit;
+
+	if (panel->bl_config.fod_normal_mode_only &&
+	    (panel->fod_hbm_active || panel->fod_hbm_retry)) {
+		rc = -EBUSY;
+		goto exit;
+	}
 
 	if (panel->disp_op == MSM_DISP_OP_HWIO) {
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_LP2, false);
@@ -7964,6 +8014,8 @@ int dsi_panel_disable(struct dsi_panel *panel)
 	panel->hbm_enabled = false;
 	panel->hbm_user = false;
 	panel->hbm_auto = false;
+	panel->fod_hbm_active = false;
+	panel->fod_hbm_retry = false;
 	panel->doze_enabled = false;
 
 	/* Avoid sending panel off commands when ESD recovery is underway */

@@ -10916,6 +10916,8 @@ int dsi_display_disable(struct dsi_display *display)
 		if (rc)
 			DSI_ERR("[%s] failed to disable DSI panel, rc=%d\n",
 				display->name, rc);
+		else if (atomic_read(&display->fod_ui))
+			dsi_display_set_fod_ui(display, false);
 	}
 
 	if (is_skip_op_required(display)) {
