@@ -540,3 +540,45 @@ This is a potential HAL integration issue, not evidence of Zippo panel
 or touch behavior. The target defconfig enables DMABUF_ION_COMPAT;
 codec output format and DRM post-processing still need a full userspace
 build comparison. No Raphael code, hardware data or blob was used.
+
+### Inactive panel VDD/VDDIO topology and SDE power retry
+
+The pinned Lenovo sm8150-sde-display.dtsi defines
+display_panel_avdd_eldo as a fixed 1.8 V regulator, enable GPIO 130
+active high, with regulator-enable-ramp-delay = 233 us. The Lenovo
+common sm8150-mtp.dtsi overrides the panel VDD consumer to this
+regulator and selects the 1.8 V constraint. The primary display
+therefore references the disabled VDD provider and the already
+described L14A VDDIO provider. The 6.12 dsi_panel_vreg_get() takes the
+regulators from the display parent, not the individual panel node.
+No default panel or compatible is added to the primary display.
+
+6.12 regulator core reads regulator-enable-ramp-delay as enable_time.
+Keep the documented value. The source pinctrl has output-high and
+a misspelled pintctrl-0 reference; neither is reproduced. Use a
+normal pin mux state without specifying an output level and let the
+regulator own the GPIO output if it is eventually enabled. Do not copy
+regulator-boot-on. The external regulator input (vin-supply) is unverified.
+GPIO130 and both regulator groups remain inactive. VDDIO is shared with
+touch; L14A permits the modes and load changes for the 62000 uA
+panel vote. Both the downstream and 6.12 PLDO_LV thresholds are
+10000 uA. The L3C and L5A downstream thresholds and proxy votes
+differ from 6.12; no new load permissions or proxy votes are added
+to those rails. A source voltage and load request is not a measured
+current or evidence of safe shared-rail sequencing.
+
+The existing 6.12 SDE dsi_pwr_enable_regulator() incremented its
+reference count even when the first enable failed. That allowed a
+later retry to falsely succeed without enabling VDD/VDDIO. Its
+enable-error path also skipped restoring the failing rail's load
+after regulator_enable() failed. Return before incrementing the
+reference count; restore the configured off voltage/load for the
+failed rail and for already-enabled rails during unwind. Normal
+disable behavior is unchanged; errors during regulator disable and
+the real hardware power transition remain to be validated.
+
+The prior Raphael display comparison is unchanged at 0a3987cd7ed6173a.
+No new board or HAL assumptions are taken from it, and Lenovo Android
+integration remains at the pinned branches. Panel selection, HBM/FOD,
+DRM post-processing, gralloc and full Android build validation are
+not established by this power-path change.

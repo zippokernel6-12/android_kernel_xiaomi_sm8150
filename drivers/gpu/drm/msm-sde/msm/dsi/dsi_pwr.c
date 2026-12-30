@@ -239,14 +239,14 @@ static int dsi_pwr_enable_vregs(struct dsi_regulator_info *regs, bool enable)
 	}
 
 	return 0;
-error_disable_opt_mode:
-	(void)regulator_set_load(regs->vregs[i].vreg,
-				 regs->vregs[i].disable_load);
-
 error_disable_voltage:
 	if (num_of_v > 0)
 		(void)regulator_set_voltage(regs->vregs[i].vreg,
-					    0, regs->vregs[i].max_voltage);
+					    regs->vregs[i].off_min_voltage,
+					    regs->vregs[i].max_voltage);
+error_disable_opt_mode:
+	(void)regulator_set_load(regs->vregs[i].vreg,
+				 regs->vregs[i].disable_load);
 error:
 	for (i--; i >= 0; i--) {
 		vreg = &regs->vregs[i];
@@ -269,7 +269,7 @@ error:
 		num_of_v = regulator_count_voltages(regs->vregs[i].vreg);
 		if (num_of_v > 0)
 			(void)regulator_set_voltage(regs->vregs[i].vreg,
-				0, regs->vregs[i].max_voltage);
+				vreg->off_min_voltage, vreg->max_voltage);
 
 	}
 
@@ -422,8 +422,10 @@ int dsi_pwr_enable_regulator(struct dsi_regulator_info *regs, bool enable)
 	if (enable) {
 		if (regs->refcount == 0) {
 			rc = dsi_pwr_enable_vregs(regs, true);
-			if (rc)
+			if (rc) {
 				DSI_ERR("failed to enable regulators\n");
+				return rc;
+			}
 		}
 		regs->refcount++;
 	} else {

@@ -5,6 +5,26 @@
  * Zippo command-mode timing candidates. See ZIPPO_BRINGUP.md for sources.
  * Disabled consumers and regulator groups. No default panel.
  */
+
+/ {
+	/*
+	 * Lenovo describes an external 1.8 V panel supply on GPIO 130.
+	 * Its upstream input and ownership at boot remain unverified.
+	 */
+	zippo_panel_vdd: regulator-panel-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "display_panel_avdd_eldo";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-enable-ramp-delay = <233>;
+		gpio = <&tlmm 130 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&zippo_panel_vdd_default>;
+		status = "disabled";
+	};
+};
+
 &mdss {
 	status = "disabled";
 
@@ -21,9 +41,11 @@
 		qcom,dsi-phy = <&mdss_dsi0_phy>;
 		qcom,platform-te-gpio = <&tlmm 8 GPIO_ACTIVE_HIGH>;
 		qcom,panel-te-source = <0>;
+		vddio-supply = <&zippo_l14a>;
+		vdd-supply = <&zippo_panel_vdd>;
 	};
 
-	/* Consumer constraints only. No regulator providers are instantiated. */
+	/* Consumer constraints only. Providers stay disabled. */
 	zippo_panel_supplies: zippo-panel-supplies {
 		status = "disabled";
 
@@ -296,6 +318,14 @@
 };
 
 &tlmm {
+	zippo_panel_vdd_default: zippo-panel-vdd-default-state {
+		pins = "gpio130";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+		/* The disabled regulator, not pinctrl, owns the enable level. */
+	};
+
 	zippo_dsi_active: zippo-dsi-active-state {
 		pins = "gpio6", "gpio7";
 		function = "gpio";
