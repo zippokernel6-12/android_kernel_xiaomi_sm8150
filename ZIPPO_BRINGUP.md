@@ -376,3 +376,20 @@ Verify the physical polarity and shared supply sequencing separately.
 The 6.12 defconfig selects DRM_QCOM_SDE, whose msm-sde/msm/dsi/dsi_display.c
 matches qcom,dsi-display. The disabled SM8150 MDSS tree alone does not
 provide this display node. Resolve that interface before adding endpoints.
+
+### Isolated command-mode timings
+
+The [display fragment](arch/arm64/boot/dts/qcom/sm8150-lenovo-zippo-display.dtsi)
+keeps both profiles under disabled MDSS. At Lenovo revision
+5ec6f5cefe75eb3983a8413cb63a2718f64f4c20 in the common panel directory
+above, dsi-panel-smd639-amoled-fhd-cmd.dtsi specifies 1107000000 Hz
+and dsi-panel-tianma-nt37700-amoled-cmd.dtsi specifies 1094000000 Hz.
+Keep the distinct horizontal and vertical intervals with their clocks.
+These are the panel clockrate fields read by
+[the SDE parser](drivers/gpu/drm/msm-sde/msm/dsi/dsi_panel.c).
+
+The target dsi_display.c looks up a boot override by node name or
+follows qcom,dsi-default-panel. Neither profile uses a legacy display
+label as its node name. Neither is linked to a display. Resolve controller
+and PHY routing, power, reset polarity, compression and panel commands
+before integration. A DSC reference in a name is insufficient evidence.

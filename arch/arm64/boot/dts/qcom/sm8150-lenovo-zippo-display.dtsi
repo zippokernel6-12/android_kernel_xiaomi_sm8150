@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Zippo command-mode timing candidates. See ZIPPO_BRINGUP.md for sources.
+ * No compatible, endpoint, power votes or default-panel references.
+ */
+&mdss {
+	status = "disabled";
+
+	zippo-smd639 {
+		status = "disabled";
+		qcom,mdss-dsi-panel-name = "mipi_mot_cmd_smd_1080p_639";
+		qcom,mdss-dsi-panel-type = "dsi_cmd_mode";
+		qcom,mdss-dsi-bpp = <24>;
+		qcom,mdss-dsi-lane-0-state;
+		qcom,mdss-dsi-lane-1-state;
+		qcom,mdss-dsi-lane-2-state;
+		qcom,mdss-dsi-lane-3-state;
+		qcom,mdss-dsi-reset-sequence = <0 3>, <1 12>;
+
+		qcom,mdss-dsi-display-timings {
+			timing {
+				qcom,mdss-dsi-panel-width = <1080>;
+				qcom,mdss-dsi-panel-height = <2340>;
+				qcom,mdss-dsi-panel-framerate = <60>;
+				qcom,mdss-dsi-panel-clockrate = <1107000000>;
+				qcom,mdss-dsi-h-front-porch = <44>;
+				qcom,mdss-dsi-h-back-porch = <32>;
+				qcom,mdss-dsi-h-pulse-width = <12>;
+				qcom,mdss-dsi-v-front-porch = <25>;
+				qcom,mdss-dsi-v-back-porch = <25>;
+				qcom,mdss-dsi-v-pulse-width = <4>;
+			};
+		};
+	};
+
+	zippo-nt37700 {
+		status = "disabled";
+		qcom,mdss-dsi-panel-name = "nt37700 cmd mode dsi tianma panel with DSC xxx";
+		qcom,mdss-dsi-panel-type = "dsi_cmd_mode";
+		qcom,mdss-dsi-bpp = <24>;
+		qcom,mdss-dsi-lane-0-state;
+		qcom,mdss-dsi-lane-1-state;
+		qcom,mdss-dsi-lane-2-state;
+		qcom,mdss-dsi-lane-3-state;
+		qcom,mdss-dsi-reset-sequence = <0 3>, <1 12>;
+
+		qcom,mdss-dsi-display-timings {
+			timing {
+				qcom,mdss-dsi-panel-width = <1080>;
+				qcom,mdss-dsi-panel-height = <2340>;
+				qcom,mdss-dsi-panel-framerate = <60>;
+				qcom,mdss-dsi-panel-clockrate = <1094000000>;
+				qcom,mdss-dsi-h-front-porch = <100>;
+				qcom,mdss-dsi-h-back-porch = <100>;
+				qcom,mdss-dsi-h-pulse-width = <10>;
+				qcom,mdss-dsi-v-front-porch = <8>;
+				qcom,mdss-dsi-v-back-porch = <4>;
+				qcom,mdss-dsi-v-pulse-width = <4>;
+			};
+		};
+	};
+};

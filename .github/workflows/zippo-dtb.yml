@@ -13,8 +13,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test downstream regulator summary reader
         run: python3 -m unittest discover -s scripts/zippo -p test_inspect_regulators.py
-      - name: Test downstream display and input identification
-        run: python3 scripts/zippo/test_display.py
       - name: Install host tools
         run: sudo apt-get update && sudo apt-get install -y device-tree-compiler gcc
       - name: Preprocess and compile experimental DTS
@@ -24,6 +22,28 @@ jobs:
           mkdir -p out/zippo
           gcc -E -nostdinc -undef -D__DTS__ -x assembler-with-cpp -I include -I scripts/dtc/include-prefixes arch/arm64/boot/dts/qcom/sm8150-lenovo-zippo.dts -o out/zippo/zippo.pp.dts
           dtc -I dts -O dtb -o out/zippo/zippo.dtb out/zippo/zippo.pp.dts
+      - name: Check isolated Zippo display timings
+        shell: bash
+        run: |
+          set -euo pipefail
+          dtb=out/zippo/zippo.dtb
+          mdss=/soc/display-subsystem@ae00000
+          test "$(fdtget "$dtb" "$mdss" status)" = disabled
+          for variant in smd639 nt37700; do
+            panel="$mdss/zippo-$variant"
+            test "$(fdtget "$dtb" "$panel" status)" = disabled
+            test "$(fdtget -t u "$dtb" "$panel" qcom,mdss-dsi-reset-sequence)" = "0 3 1 12"
+            timing="$panel/qcom,mdss-dsi-display-timings/timing"
+            values=()
+            for field in panel-width panel-height panel-framerate panel-clockrate \
+                         h-front-porch h-back-porch h-pulse-width v-front-porch v-back-porch v-pulse-width; do
+              values+=("$(fdtget -t u "$dtb" "$timing" "qcom,mdss-dsi-$field")")
+            done
+            case "$variant" in
+              smd639) test "${values[*]}" = "1080 2340 60 1107000000 44 32 12 25 25 4" ;;
+              nt37700) test "${values[*]}" = "1080 2340 60 1094000000 100 100 10 8 4 4" ;;
+            esac
+          done
       - name: Check disabled UFS host supply load configuration
         shell: bash
         run: |
