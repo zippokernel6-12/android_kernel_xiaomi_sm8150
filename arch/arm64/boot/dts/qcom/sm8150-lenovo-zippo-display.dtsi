@@ -3,15 +3,17 @@
  * Panel command data copyright (c) 2016-2017, The Linux Foundation.
  * All rights reserved.
  * Zippo command-mode timing candidates. See ZIPPO_BRINGUP.md for sources.
- * No driver binding, connected supplies or default panel.
+ * No active driver binding, connected supplies or default panel.
  */
 &mdss {
 	status = "disabled";
 
-	/* Index 0 only. The upstream controller and PHY still need SDE resources. */
+	/* Index 0 only. No panel selected until board identification. */
 	zippo-dsi-primary {
 		status = "disabled";
 		label = "primary";
+		clocks = <&mdss_dsi0_phy 0>, <&mdss_dsi0_phy 1>;
+		clock-names = "pll_byte_mclk", "pll_dsi_mclk";
 		qcom,dsi-ctrl = <&mdss_dsi0>;
 		qcom,dsi-phy = <&mdss_dsi0_phy>;
 		qcom,platform-te-gpio = <&tlmm 8 GPIO_ACTIVE_HIGH>;
@@ -46,7 +48,7 @@
 		qcom,mdss-dsi-panel-name = "mipi_mot_cmd_smd_1080p_639";
 		qcom,dsi-ctrl-num = <0>;
 		qcom,dsi-phy-num = <0>;
-		qcom,dsi-select-clocks = "mux_byte_clk0", "mux_pixel_clk0";
+		qcom,dsi-select-clocks = "pll_byte_mclk", "pll_dsi_mclk";
 		qcom,panel-supply-entries = <&zippo_panel_supplies>;
 		qcom,platform-reset-gpio = <&tlmm 6 GPIO_ACTIVE_HIGH>;
 		qcom,panel-mode-gpio = <&tlmm 7 GPIO_ACTIVE_HIGH>;
@@ -105,7 +107,7 @@
 		qcom,mdss-dsi-panel-name = "nt37700 cmd mode dsi tianma panel with DSC xxx";
 		qcom,dsi-ctrl-num = <0>;
 		qcom,dsi-phy-num = <0>;
-		qcom,dsi-select-clocks = "mux_byte_clk0", "mux_pixel_clk0";
+		qcom,dsi-select-clocks = "pll_byte_mclk", "pll_dsi_mclk";
 		qcom,panel-supply-entries = <&zippo_panel_supplies>;
 		qcom,platform-reset-gpio = <&tlmm 6 GPIO_ACTIVE_HIGH>;
 		qcom,panel-mode-gpio = <&tlmm 7 GPIO_ACTIVE_HIGH>;
@@ -225,4 +227,45 @@
 			};
 		};
 	};
+};
+
+/* Zippo uses the SDE controller and its integrated PHY/PLL driver. */
+&mdss_dsi0 {
+	status = "disabled";
+	compatible = "qcom,dsi-ctrl-hw-v2.3";
+	label = "dsi-ctrl-0";
+	cell-index = <0>;
+	reg = <0 0x0ae94000 0 0x400>, <0 0x0af08000 0 0x4>;
+	reg-names = "dsi_ctrl", "disp_cc_base";
+
+	/delete-property/ phys;
+	/delete-property/ assigned-clocks;
+	/delete-property/ assigned-clock-parents;
+	clocks = <&dispcc DISP_CC_MDSS_BYTE0_CLK>,
+		 <&dispcc DISP_CC_MDSS_BYTE0_CLK_SRC>,
+		 <&dispcc DISP_CC_MDSS_BYTE0_INTF_CLK>,
+		 <&dispcc DISP_CC_MDSS_PCLK0_CLK>,
+		 <&dispcc DISP_CC_MDSS_PCLK0_CLK_SRC>,
+		 <&dispcc DISP_CC_MDSS_ESC0_CLK>;
+	clock-names = "byte_clk", "byte_clk_rcg", "byte_intf_clk",
+		      "pixel_clk", "pixel_clk_rcg", "esc_clk";
+};
+
+&mdss_dsi0_phy {
+	status = "disabled";
+	compatible = "qcom,dsi-phy-v4.0";
+	label = "dsi-phy-0";
+	cell-index = <0>;
+	pll-label = "dsi_pll_7nm_v2";
+	/* SDE maps the lane registers through dsi_phy and the PLL separately. */
+	reg = <0 0x0ae94400 0 0x760>,
+	      <0 0x0ae94900 0 0x260>,
+	      <0 0x0af03000 0 0x8>;
+	reg-names = "dsi_phy", "pll_base", "gdsc_base";
+
+	qcom,platform-lane-config = [
+		00 00 0a 0a  00 00 0a 0a  00 00 0a 0a  00 00 0a 0a
+		00 00 8a 8a
+	];
+	qcom,platform-strength-ctrl = [55 03 55 03 55 03 55 03 55 00];
 };

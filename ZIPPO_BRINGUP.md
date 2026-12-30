@@ -439,3 +439,29 @@ primary node unbound and both panels unselected. The upstream controller
 and PHY compatibles differ from the SDE v2.3 and v4.0 match tables.
 Audit register ranges, clock providers, pin states and power sequencing
 before binding. The passive load table does not enable any supply.
+
+### Disabled DSI0 SDE resources
+
+At Lenovo revision 5ec6f5cefe75eb3983a8413cb63a2718f64f4c20 under
+arch/arm64/boot/dts/qcom, sm8150-sde.dtsi defines the controller,
+DISP_CC access window, six clocks and PHY lane data. sm8150-sde-pll.dtsi
+adds the PLL and GDSC windows. sm8150-v2.dtsi overrides the PLL to
+7nm v2. Keep the Zippo changes local to DSI0.
+
+The [SDE controller](drivers/gpu/drm/msm-sde/msm/dsi/dsi_ctrl.c)
+requires disp_cc_base and named byte/pixel root clocks. The
+[PHY](drivers/gpu/drm/msm-sde/msm/dsi/dsi_phy.c) initializes the PLL
+on the same node. The v4.0 parser consumes four configuration bytes
+and two strength bytes per lane and no per-lane regulator bytes.
+The PLL subrange overlaps the downstream 0x760 PHY window by design.
+Verify mapping ownership before enabling the controller or PHY.
+
+The [7nm provider](drivers/gpu/drm/msm-sde/msm/dsi/dsi_pll_7nm.c)
+publishes byte and DSI outputs at indices 0 and 1. Use the pll_byte
+and pll_dsi names recognized by the SDE display parser in place of
+legacy mux names. Keep the primary node disabled without a compatible.
+
+No dyn_refresh_base was identified in the checked Lenovo resource
+tables. Do not attempt dynamic refresh. Confirm PLL spread-spectrum
+settings, GDSC and rail sequencing, pinctrl and interrupt routing
+before any activation. No regulator, panel or DSI host is enabled.

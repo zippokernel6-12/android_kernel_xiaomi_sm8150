@@ -42,6 +42,21 @@ jobs:
           value() { fdtget -t u "$dtb" "$1" "$2"; }
           test "$(value "$primary" qcom,dsi-ctrl)" = "$(value "$ctrl" phandle)"
           test "$(value "$primary" qcom,dsi-phy)" = "$(value "$phy" phandle)"
+          test "$(fdtget -t s "$dtb" "$ctrl" compatible)" = qcom,dsi-ctrl-hw-v2.3
+          test "$(fdtget -t s "$dtb" "$phy" compatible)" = qcom,dsi-phy-v4.0
+          test "$(fdtget -t s "$dtb" "$phy" pll-label)" = dsi_pll_7nm_v2
+          test "$(fdtget -t x "$dtb" "$ctrl" reg)" = "0 ae94000 0 400 0 af08000 0 4"
+          test "$(fdtget -t x "$dtb" "$phy" reg)" = "0 ae94400 0 760 0 ae94900 0 260 0 af03000 0 8"
+          test "$(fdtget -t s "$dtb" "$ctrl" reg-names)" = "dsi_ctrl disp_cc_base"
+          test "$(fdtget -t s "$dtb" "$phy" reg-names)" = "dsi_phy pll_base gdsc_base"
+          test "$(fdtget -t s "$dtb" "$ctrl" clock-names)" = "byte_clk byte_clk_rcg byte_intf_clk pixel_clk pixel_clk_rcg esc_clk"
+          test "$(fdtget -t bx "$dtb" "$phy" qcom,platform-lane-config)" = "0 0 a a 0 0 a a 0 0 a a 0 0 a a 0 0 8a 8a"
+          test "$(fdtget -t bx "$dtb" "$phy" qcom,platform-strength-ctrl)" = "55 3 55 3 55 3 55 3 55 0"
+          cc=$(value /soc/clock-controller@af00000 phandle)
+          test "$(value "$ctrl" clocks)" = "$cc 2 $cc 3 $cc 5 $cc 36 $cc 37 $cc 28"
+          pll=$(value "$phy" phandle)
+          test "$(value "$primary" clocks)" = "$pll 0 $pll 1"
+          test "$(fdtget -t s "$dtb" "$primary" clock-names)" = "pll_byte_mclk pll_dsi_mclk"
           for rail in vddio vdd; do
             test "$(fdtget -t s "$dtb" "$rails/$rail" qcom,supply-name)" = "$rail"
             for limit in min max; do
@@ -54,6 +69,7 @@ jobs:
             test "$(fdtget -t u "$dtb" "$panel" qcom,mdss-dsi-reset-sequence)" = "0 3 1 12"
             timing="$panel/qcom,mdss-dsi-display-timings/timing"
             test "$(value "$panel" qcom,panel-supply-entries)" = "$(value "$rails" phandle)"
+            test "$(fdtget -t s "$dtb" "$panel" qcom,dsi-select-clocks)" = "pll_byte_mclk pll_dsi_mclk"
             test "$(value "$panel" qcom,dsi-ctrl-num)" = 0
             test "$(value "$panel" qcom,dsi-phy-num)" = 0
             test "$(value "$timing" qcom,display-topology)" = "1 0 1"
