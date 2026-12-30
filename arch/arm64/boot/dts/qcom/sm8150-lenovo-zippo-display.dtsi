@@ -79,6 +79,35 @@
 		qcom,panel-mode-gpio = <&tlmm 7 GPIO_ACTIVE_HIGH>;
 		qcom,mdss-dsi-mode-sel-gpio-state = "single_port";
 		qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs";
+		qcom,mdss-pan-physical-width-dimension = <68>;
+		qcom,mdss-pan-physical-height-dimension = <147>;
+		qcom,mdss-dsi-bl-min-level = <1>;
+		qcom,mdss-dsi-bl-max-level = <1023>;
+		qcom,mdss-brightness-max-level = <1023>;
+		/* Lenovo sends the high DBV byte first; 6.12 DCS sends low first. */
+		qcom,mdss-dsi-bl-inverted-dbv;
+		qcom,disp-fod-dim-lut = <
+			0 0xff
+			1 0xee
+			2 0xe8
+			3 0xe6
+			4 0xe5
+			6 0xe4
+			10 0xe0
+			20 0xd5
+			30 0xce
+			45 0xc6
+			70 0xb7
+			100 0xad
+			150 0xa0
+			227 0x8a
+			300 0x80
+			400 0x6e
+			500 0x5b
+			600 0x50
+			800 0x38
+			1023 0x18
+		>;
 		qcom,mdss-dsi-panel-type = "dsi_cmd_mode";
 		qcom,mdss-dsi-bpp = <24>;
 		qcom,mdss-dsi-lane-0-state;
@@ -138,6 +167,35 @@
 		qcom,panel-mode-gpio = <&tlmm 7 GPIO_ACTIVE_HIGH>;
 		qcom,mdss-dsi-mode-sel-gpio-state = "single_port";
 		qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_dcs";
+		qcom,mdss-pan-physical-width-dimension = <68>;
+		qcom,mdss-pan-physical-height-dimension = <147>;
+		qcom,mdss-dsi-bl-min-level = <1>;
+		qcom,mdss-dsi-bl-max-level = <2047>;
+		qcom,mdss-brightness-max-level = <2047>;
+		/* Lenovo sends the high DBV byte first; 6.12 DCS sends low first. */
+		qcom,mdss-dsi-bl-inverted-dbv;
+		qcom,disp-fod-dim-lut = <
+			0 0xff
+			1 0xee
+			2 0xe8
+			3 0xe6
+			4 0xe5
+			6 0xe4
+			10 0xe0
+			20 0xd5
+			30 0xce
+			45 0xc6
+			70 0xb7
+			100 0xad
+			150 0xa0
+			227 0x8a
+			300 0x80
+			400 0x6e
+			500 0x5b
+			600 0x50
+			800 0x38
+			1023 0x18
+		>;
 		qcom,mdss-dsi-panel-type = "dsi_cmd_mode";
 		qcom,mdss-dsi-bpp = <24>;
 		qcom,mdss-dsi-lane-0-state;

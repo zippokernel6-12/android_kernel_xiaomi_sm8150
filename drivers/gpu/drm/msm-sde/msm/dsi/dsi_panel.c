@@ -1020,7 +1020,17 @@ int dsi_panel_set_dc(struct dsi_panel *panel, bool status)
 
 int dsi_panel_set_fod_hbm(struct dsi_panel *panel, bool status)
 {
+	struct dsi_panel_cmd_set *sets;
 	int rc;
+
+	if (!panel || !panel->cur_mode || !panel->cur_mode->priv_info)
+		return -EINVAL;
+
+	/* Do not enter a mode without both its enable and disable commands. */
+	sets = panel->cur_mode->priv_info->cmd_sets;
+	if (!sets[DSI_CMD_SET_DISP_HBM_FOD_ON].count ||
+	    !sets[DSI_CMD_SET_DISP_HBM_FOD_OFF].count)
+		return -EOPNOTSUPP;
 
 	panel->fod_hbm_active = status;
 	if (status)

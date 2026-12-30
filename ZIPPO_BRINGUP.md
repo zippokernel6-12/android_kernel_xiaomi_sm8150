@@ -582,3 +582,29 @@ No new board or HAL assumptions are taken from it, and Lenovo Android
 integration remains at the pinned branches. Panel selection, HBM/FOD,
 DRM post-processing, gralloc and full Android build validation are
 not established by this power-path change.
+
+### Inactive panel brightness and FOD alpha
+
+The two pinned Lenovo panel files give the physical active area as
+68 x 147 mm. SMD639 uses DBV and brightness maxima of 1023, NT37700
+2047, with minimum 1 for both. The legacy drm_mipi_dsi.c sends the
+high byte of the 16-bit DCS brightness first; 6.12 sends the low byte
+first. Both legacy profiles lack the old driver's inversion flag.
+Set the existing 6.12 qcom,mdss-dsi-bl-inverted-dbv flag to preserve
+the Lenovo wire order without changing the common MIPI helper.
+The identical 20-pair FOD brightness/alpha LUT is copied exactly,
+including its final point at 1023 for NT37700. Both legacy and 6.12
+interpolation clamp to that endpoint above it.
+
+Do not infer HBM support from the LUT. The pinned Lenovo SMD639
+HBM/FOD sequences change DCS 0x53; NT37700 also changes other
+registers and writes 0x51 0x0fff. Legacy Zippo brightness handling
+suppresses normal writes while HBM is enabled. The 6.12 DC/HBM
+state machine differs; command and brightness restoration semantics,
+panel selection and Android FOD remain unverified. No HBM, DC dimming
+or doze packets are added here. The SDE FOD setter now rejects modes
+without both on/off command sets before changing state or sending
+commands, rather than reporting success for an empty command set.
+Existing supported command paths are unchanged. The DTB display
+check validates the exact brightness limits, physical dimensions,
+alpha LUT, and DBV inversion flag for both disabled profiles.

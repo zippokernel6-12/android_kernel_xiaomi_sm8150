@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Compare SDE packets in the compiled Zippo DTB with Lenovo's wire data."""
+"""Compare Zippo DTB display data with Lenovo's panel profiles."""
 
 import hashlib
 import subprocess
@@ -15,6 +15,14 @@ SOURCE = {
     "nt37700-off": "21e6e9bd29526b1cbca9826713c64609dde31c03a70eacd05684378f03531148"
 }
 BATCH = 1 << 6
+PANEL_MAX = {"smd639": 1023, "nt37700": 2047}
+FOD_LUT = [
+    0, 0xff, 1, 0xee, 2, 0xe8, 3, 0xe6,
+    4, 0xe5, 6, 0xe4, 10, 0xe0, 20, 0xd5,
+    30, 0xce, 45, 0xc6, 70, 0xb7, 100, 0xad,
+    150, 0xa0, 227, 0x8a, 300, 0x80, 400, 0x6e,
+    500, 0x5b, 600, 0x50, 800, 0x38, 1023, 0x18,
+]
 
 
 def legacy_bytes(data):
@@ -40,7 +48,32 @@ def legacy_bytes(data):
     return bytes(result)
 
 
+def check_backlight(dtb):
+    for variant, maximum in PANEL_MAX.items():
+        node = f"/soc/display-subsystem@ae00000/zippo-{variant}"
+        expected = {
+            "qcom,mdss-pan-physical-width-dimension": [68],
+            "qcom,mdss-pan-physical-height-dimension": [147],
+            "qcom,mdss-dsi-bl-min-level": [1],
+            "qcom,mdss-dsi-bl-max-level": [maximum],
+            "qcom,mdss-brightness-max-level": [maximum],
+            "qcom,disp-fod-dim-lut": FOD_LUT,
+        }
+        for prop, values in expected.items():
+            raw = subprocess.check_output(
+                ["fdtget", "-t", "u", dtb, node, prop], text=True)
+            if [int(x) for x in raw.split()] != values:
+                raise ValueError(f"{variant}: Lenovo {prop} mismatch")
+
+        props = subprocess.check_output(
+            ["fdtget", "-p", dtb, node], text=True).splitlines()
+        if "qcom,mdss-dsi-bl-inverted-dbv" not in props:
+            raise ValueError(f"{variant}: missing high-byte-first DBV")
+        print(f"{variant}: verified brightness, dimensions and FOD LUT")
+
+
 def check(dtb):
+    check_backlight(dtb)
     for key, expected in SOURCE.items():
         variant, action = key.split("-")
         node = (f"/soc/display-subsystem@ae00000/zippo-{variant}"
