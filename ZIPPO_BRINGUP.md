@@ -415,3 +415,27 @@ DTB CI reverses this encoding and checks the four original byte streams
 against pinned digests. SMD639 has 9 on and 2 off packets. NT37700 has
 50 on and 2 off. This checks data fidelity only. Power sequencing,
 controller routing and the fitted panel remain unverified.
+
+### Disabled DSI0 routing and panel supply requirements
+
+At the pinned Lenovo kernel revision above, under arch/arm64/boot/dts/qcom:
+
+- lenovo-sm8150/common/sm8150-sde-display.dtsi selects controller 0,
+  PHY 0 and the byte/pixel mux pair for both displays. It specifies
+  one layer mixer, zero compression encoders and one interface.
+  sm8150-sde.dtsi identifies controller v2.3 at 0xae94000 and PHY v4.0
+  at 0xae94400. The 14 timing bytes match DSI_PHY_TIMING_V4_SIZE.
+- sm8150-sde-display.dtsi defines the primary phandle arrays and
+  dsi_panel_pwr_supply_vdd_no_labibb. lenovo-sm8150/common/sm8150-mtp.dtsi
+  overrides entry 1 from 3.0 V to 1.8 V and supplies the panel GPIOs.
+  Preserve the downstream zero GPIO flags. Confirm polarity on hardware.
+  The vddio reference is PM8150 L14 and vdd uses an external GPIO 130
+  regulator. Neither provider is connected here. Do not copy boot-on.
+
+The [6.12 display parser](drivers/gpu/drm/msm-sde/msm/dsi/dsi_display.c)
+reads indices and mux names from the panel, then resolves controller
+and PHY phandles on the display. TE belongs on the display. Keep the
+primary node unbound and both panels unselected. The upstream controller
+and PHY compatibles differ from the SDE v2.3 and v4.0 match tables.
+Audit register ranges, clock providers, pin states and power sequencing
+before binding. The passive load table does not enable any supply.

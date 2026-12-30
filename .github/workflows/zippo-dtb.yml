@@ -29,11 +29,36 @@ jobs:
           dtb=out/zippo/zippo.dtb
           mdss=/soc/display-subsystem@ae00000
           test "$(fdtget "$dtb" "$mdss" status)" = disabled
+          primary="$mdss/zippo-dsi-primary"
+          rails="$mdss/zippo-panel-supplies"
+          ctrl="$mdss/dsi@ae94000"
+          phy="$mdss/phy@ae94400"
+          for node in "$primary" "$rails" "$ctrl" "$phy"; do
+            test "$(fdtget "$dtb" "$node" status)" = disabled
+          done
+          for prop in compatible qcom,dsi-default-panel vdd-supply vddio-supply; do
+            if fdtget "$dtb" "$primary" "$prop" >/dev/null 2>&1; then exit 1; fi
+          done
+          value() { fdtget -t u "$dtb" "$1" "$2"; }
+          test "$(value "$primary" qcom,dsi-ctrl)" = "$(value "$ctrl" phandle)"
+          test "$(value "$primary" qcom,dsi-phy)" = "$(value "$phy" phandle)"
+          for rail in vddio vdd; do
+            test "$(fdtget -t s "$dtb" "$rails/$rail" qcom,supply-name)" = "$rail"
+            for limit in min max; do
+              test "$(value "$rails/$rail" "qcom,supply-$limit-voltage")" = 1800000
+            done
+          done
           for variant in smd639 nt37700; do
             panel="$mdss/zippo-$variant"
             test "$(fdtget "$dtb" "$panel" status)" = disabled
             test "$(fdtget -t u "$dtb" "$panel" qcom,mdss-dsi-reset-sequence)" = "0 3 1 12"
             timing="$panel/qcom,mdss-dsi-display-timings/timing"
+            test "$(value "$panel" qcom,panel-supply-entries)" = "$(value "$rails" phandle)"
+            test "$(value "$panel" qcom,dsi-ctrl-num)" = 0
+            test "$(value "$panel" qcom,dsi-phy-num)" = 0
+            test "$(value "$timing" qcom,display-topology)" = "1 0 1"
+            test "$(value "$timing" qcom,default-topology-index)" = 0
+            test "$(fdtget -t bx "$dtb" "$timing" qcom,mdss-dsi-panel-phy-timings)" = "0 22 8 9 25 23 9 9 6 2 4 0 1c 19"
             values=()
             for field in panel-width panel-height panel-framerate panel-clockrate \
                          h-front-porch h-back-porch h-pulse-width v-front-porch v-back-porch v-pulse-width; do
