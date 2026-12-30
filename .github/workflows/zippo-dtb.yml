@@ -44,6 +44,8 @@ jobs:
               nt37700) test "${values[*]}" = "1080 2340 60 1094000000 100 100 10 8 4 4" ;;
             esac
           done
+      - name: Verify translated panel command packets
+        run: python3 scripts/zippo/check_display.py out/zippo/zippo.dtb
       - name: Check disabled UFS host supply load configuration
         shell: bash
         run: |

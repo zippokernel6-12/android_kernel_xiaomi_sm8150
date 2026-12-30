@@ -342,7 +342,7 @@ Validate these assumptions against real frames, including a final lift.
 Both Lenovo panel files in the common directory above describe 1080 x 2340
 at 60 Hz. The Tianma firmware filename and downstream panel selection
 check are clues only. Confirm the bootloader panel choice and touch ID
-together. No firmware, legacy overlay or panel commands were imported.
+together. The touch driver imports no firmware or legacy overlay.
 
 Only the I2C device ID is registered. There is no board client. Power,
 reset, IRQ configuration, coordinate bounds and suspend/resume sequencing
@@ -393,3 +393,25 @@ follows qcom,dsi-default-panel. Neither profile uses a legacy display
 label as its node name. Neither is linked to a display. Resolve controller
 and PHY routing, power, reset polarity, compression and panel commands
 before integration. A DSC reference in a name is insufficient evidence.
+
+### Command-mode panel initialization and shutdown
+
+The isolated timing nodes now carry the normal LP on/off sequences
+from the two pinned Lenovo panel files above. No HBM, fingerprint,
+doze or firmware commands were added as separate modes. Keep both
+profiles and MDSS disabled and unlinked.
+
+The [Lenovo parser](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/drivers/gpu/drm/msm/dsi-staging/dsi_panel.c)
+uses byte 1 as the last-command marker and byte 3 to request ACK.
+All four source sequences use channel zero and no ACK. The 6.12
+[packet parser](drivers/gpu/drm/msm-sde/msm/dsi/dsi_panel.c) uses
+the upper bits of byte 1 for routing and reads flags from byte 3.
+Clear byte 1 and set MIPI_DSI_MSG_BATCH_COMMAND (bit 6) in byte 3
+only on non-final packets. Preserve the delays, including the 120 ms
+wait on the SMD639 batched 0x55 packet. Verify the actual host flush
+and delay behavior before enabling either display.
+
+DTB CI reverses this encoding and checks the four original byte streams
+against pinned digests. SMD639 has 9 on and 2 off packets. NT37700 has
+50 on and 2 off. This checks data fidelity only. Power sequencing,
+controller routing and the fitted panel remain unverified.
