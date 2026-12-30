@@ -13,6 +13,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test downstream regulator summary reader
         run: python3 -m unittest discover -s scripts/zippo -p test_inspect_regulators.py
+      - name: Test downstream display and input identification
+        run: python3 scripts/zippo/test_display.py
       - name: Install host tools
         run: sudo apt-get update && sudo apt-get install -y device-tree-compiler gcc
       - name: Preprocess and compile experimental DTS

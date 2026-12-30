@@ -348,3 +348,31 @@ Only the I2C device ID is registered. There is no board client. Power,
 reset, IRQ configuration, coordinate bounds and suspend/resume sequencing
 must be established before instantiation. The 12-bit input range is the
 wire format fallback. No controller writes for tuning or updates are used.
+
+### Identify the running downstream display and input pair
+
+On a known Zippo running the existing Lenovo LineageOS kernel, run from
+the source root with an already authorized ADB connection:
+
+```sh
+adb shell sh < scripts/zippo/inspect_display.sh
+```
+
+Only share the single summary line. Do not send the command line or images.
+No root, reboot, I2C probing or device file changes are required.
+If Android denies read access, leave the result incomplete.
+
+The [Lenovo selector](https://github.com/LineageOS/android_kernel_lenovo_sm8150/blob/5ec6f5cefe75eb3983a8413cb63a2718f64f4c20/drivers/gpu/drm/msm/dsi-staging/dsi_display.c)
+tests for tianma in msm_drm.dsi_display0. In that revision the FocalTech
+core requires 1 and registers fts_ts. The Synaptics DSX core requires 0
+and uses synaptics_dsx from include/linux/input/synaptics_dsx.h.
+An empty value can also yield 0. Require exact primary labels from
+sm8150-sde-display.dtsi before inferring either pair. Ignore topology
+suffixes. Conflicting readings override any apparent match.
+
+A consistent result identifies the downstream software selection only.
+Both panel sources specify reset levels 0 for 3 ms then 1 for 12 ms.
+Verify the physical polarity and shared supply sequencing separately.
+The 6.12 defconfig selects DRM_QCOM_SDE, whose msm-sde/msm/dsi/dsi_display.c
+matches qcom,dsi-display. The disabled SM8150 MDSS tree alone does not
+provide this display node. Resolve that interface before adding endpoints.
