@@ -1182,3 +1182,25 @@ unrelated groups and recompiles the existing inactive DTB; only
 CI performs the real ARM64 compile/link. Official device/common
 and Android fork heads remain e641870/ad80a6f and a9d0a04/55dd233.
 No vendor blobs, Android changes, hardware testing or flash image.
+
+### Tavil MBHC generic build repair
+
+On 782268f07a1b6056064dc5cc80f7f9bfa065f1e1, DTB #52 passed
+(52976515521); Kbuild #32 (52976515415) and Image #38 (52976515403)
+both failed in wcd-mbhc-v2.c. The first Clang error was an undeclared
+err label at line 2136, followed by top-level syntax errors from
+line 2172 onward. The closing brace of the Xiaomi-only else block
+in wcd_mbhc_start() was outside CONFIG_MACH_XIAOMI_SM8150. Move the
+#endif below that brace; do not enable Xiaomi flags to bypass the
+generic build. The pinned Lenovo source at 5ec6f5cefe75eb398
+also uses a normal non-Xiaomi USB-C adapter path.
+
+Host preprocessing of the extracted complete function reproduced
+the premature function closure in the old generic branch; the
+fixed generic branch differs only by removal of that extra brace
+and has a balanced body. The Xiaomi preprocessed output is
+byte-identical before and after the change. The previous build
+logs show the compiler reached all Tavil object sources in Kbuild;
+neither failed build reached a successful final link. This repair
+requires new ARM64 Kbuild/Image CI; no new driver selection,
+hardware activation, DT changes, Android changes or boot image.

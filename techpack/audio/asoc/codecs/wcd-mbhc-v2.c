@@ -2165,8 +2165,8 @@ int wcd_mbhc_start(struct wcd_mbhc *mbhc, struct wcd_mbhc_config *mbhc_cfg)
 					__func__);
 				mbhc_cfg->enable_usbc_analog_legacy = true;
 			}
-#endif
 	}
+#endif
 
 	/* Set btn key code */
 	if ((!mbhc->is_btn_already_regd) && wcd_mbhc_set_keycode(mbhc))
