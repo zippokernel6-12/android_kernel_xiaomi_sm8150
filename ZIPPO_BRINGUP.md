@@ -719,3 +719,51 @@ latency require device and full Android validation. No Android path,
 HAL, permission, default panel or power-provider changes are made.
 Both target Android branches and the previous read-only Raphael
 interface comparison remain unchanged.
+
+### Inactive Goodix fingerprint platform resources
+
+The pinned Zippo overlay includes lenovo-sm8150-overlay/common/
+lenovo-heart-goodixfp.dtsi. Despite its filename it is directly included
+by Zippo. It describes a platform goodix,fingerprint node, PM8150 L17
+supply, TLMM 118 IRQ and TLMM 119 reset. The pinned source
+drivers/input/fingerprint/goodixfp/gf_spi.h selects USE_PLATFORM_BUS,
+not USE_SPI_BUS or AP_CONTROL_CLK. gf_spi.c requests a rising-edge IRQ;
+platform.c drives reset low then high, with 3 ms delays on open, and
+waits 12 ms after enabling the fingerprint supply. Translate the reset
+to the active-low GPIO descriptor; use the two pin states from Lenovo
+(2 mA, reset pull-up, IRQ bias disabled). No AP SPI client is added. QUP5 SPI overlaps reset GPIO119 and touch
+GPIO122; QUP5 I2C also overlaps touch GPIO122. Both remain disabled.
+
+The pinned sm8150-regulator.dtsi gives L17A limits of 2856000–3008000 uV
+and an old 2856000 uV initial setting. The 6.12 PM8150 PLDO table
+supports those limits (1504000 + n * 8000 uV) and uses the
+vdd-l13-l16-l17 input group. The Lenovo source does not establish that
+input for Zippo. Keep L17A itself and its parent RPMh group disabled;
+do not copy a boot vote, legacy mode threshold (1 uA vs 10000 uA in
+6.12), or load request. The legacy gf_spi.c also attempts a vdd_io
+3.1 V factory power vote, but the inspected Zippo overlay does not
+supply that reference. Do not add a dummy or assumed second supply.
+
+The new buildable Goodix platform resource driver opts in only the
+Zippo-specific compatible. It requires the real regulator, active-low
+GPIO and rising-edge IRQ mapping, and starts runtime-suspended with
+no regulator enable, reset pulse or requested/wake IRQ. Its runtime
+resume/suspend callbacks prepare the eventual control path: assert
+reset, enable the rail once, wait for the observed 12 ms settle and
+3 ms reset delays, release reset; assert reset and drop the vote on
+suspend. Restore reset on failed disable while runtime PM remains
+active, and register devres cleanup for unbind. Asserting reset before
+power and holding it through stabilization is a conservative adaptation,
+not a measured hardware sequence. No driver consumer starts the sensor.
+
+The legacy userspace ABI uses /dev/goodix_fp, GF_IOC commands, and
+private netlink protocol 25 for IRQ/blank notifications. Its netlink
+callback copies 100 bytes without checking actual message length and
+the send path initializes only one byte of a 32-byte payload. The old
+probe, IRQ, regulator and notifier lifetimes are not suitable for a
+blind port. This stage does not create a char device, netlink socket,
+input events, wake source, sensor data or fake TEE results. The actual
+Goodix event transport, HAL ABI and power/IRQ lifetime require a
+separate port. No permission, Android, supplier activation or hardware
+changes. DTB CI enforces the disabled node, rail, pins and absence of
+unverified supply/wake/SPI properties; Image CI requires the driver.

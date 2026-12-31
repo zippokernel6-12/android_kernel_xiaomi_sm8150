@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config INPUT_GOODIX_FP_PLATFORM
+	tristate "Lenovo Zippo Goodix fingerprint platform resources"
+	depends on OF && GPIOLIB && REGULATOR && PM
+	help
+	  Prepare the regulator, reset and IRQ mapping of the Lenovo Zippo
+	  Goodix TEE companion. The sensor transport, secure-world interface
+	  and userspace ABI are not provided here. No IRQ is armed and the
+	  device stays runtime-suspended until a future consumer requests it.

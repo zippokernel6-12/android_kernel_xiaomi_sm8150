@@ -184,6 +184,46 @@ jobs:
           while IFS= read -r child; do
             test "$(fdtget -t s "$dtb" "$bus/$child" status)" = disabled
           done < <(fdtget -l "$dtb" "$bus")
+      - name: Verify disabled Goodix fingerprint resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          dtb=out/zippo/zippo.dtb
+          fp=/soc/fingerprint
+          tlmm=/soc/pinctrl@3100000
+          group=/soc/rsc@18200000/regulators-zippo-a
+          rail="$group/ldo17"
+          reset="$tlmm/zippo-fp-reset-state"
+          irq="$tlmm/zippo-fp-irq-state"
+          value() { fdtget -t u "$dtb" "$1" "$2"; }
+          for node in "$fp" "$group" "$rail" /soc/geniqup@8c0000/i2c@894000 /soc/geniqup@8c0000/spi@894000; do
+            test "$(fdtget -t s "$dtb" "$node" status)" = disabled
+          done
+          test "$(fdtget -t s "$dtb" "$fp" compatible)" = "lenovo,zippo-goodix-fp goodix,fingerprint"
+          test "$(value "$fp" interrupt-parent)" = "$(value "$tlmm" phandle)"
+          test "$(value "$fp" interrupts)" = "118 1"
+          test "$(value "$fp" reset-gpios)" = "$(value "$tlmm" phandle) 119 1"
+          test "$(value "$fp" fingerprint-supply)" = "$(value "$rail" phandle)"
+          test "$(value "$fp" pinctrl-0)" = "$(value "$reset" phandle) $(value "$irq" phandle)"
+          test "$(fdtget -t s "$dtb" "$fp" pinctrl-names)" = default
+          test "$(fdtget -t s "$dtb" "$reset" pins)" = gpio119
+          test "$(fdtget -t s "$dtb" "$irq" pins)" = gpio118
+          for state in "$reset" "$irq"; do
+            test "$(fdtget -t s "$dtb" "$state" function)" = gpio
+            test "$(value "$state" drive-strength)" = 2
+          done
+          fdtget "$dtb" "$reset" bias-pull-up >/dev/null
+          fdtget "$dtb" "$irq" bias-disable >/dev/null
+          fdtget "$dtb" "$irq" input-enable >/dev/null
+          test "$(value "$rail" regulator-min-microvolt)" = 2856000
+          test "$(value "$rail" regulator-max-microvolt)" = 3008000
+          for prop in regulator-boot-on regulator-always-on regulator-allow-set-load; do
+            if fdtget "$dtb" "$rail" "$prop" >/dev/null 2>&1; then exit 1; fi
+          done
+          if fdtget "$dtb" "$group" vdd-l13-l16-l17-supply >/dev/null 2>&1; then exit 1; fi
+          for prop in vdd_io-supply wakeup-source spi-max-frequency; do
+            if fdtget "$dtb" "$fp" "$prop" >/dev/null 2>&1; then exit 1; fi
+          done
       - name: Verify translated panel command packets
         run: python3 scripts/zippo/check_display.py out/zippo/zippo.dtb
       - name: Check disabled UFS host supply load configuration

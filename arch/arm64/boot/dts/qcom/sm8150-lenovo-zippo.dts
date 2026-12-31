@@ -107,3 +107,4 @@
 #include "sm8150-lenovo-zippo-ufs.dtsi"
 #include "sm8150-lenovo-zippo-display.dtsi"
 #include "sm8150-lenovo-zippo-touch.dtsi"
+#include "sm8150-lenovo-zippo-fingerprint.dtsi"

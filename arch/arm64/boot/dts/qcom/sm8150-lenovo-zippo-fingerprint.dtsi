@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Goodix TEE companion from the Lenovo Zippo overlay; do not activate. */
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&tlmm {
+	zippo_fp_reset: zippo-fp-reset-state {
+		pins = "gpio119";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	zippo_fp_irq: zippo-fp-irq-state {
+		pins = "gpio118";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		input-enable;
+	};
+};
+
+&soc {
+	fingerprint {
+		compatible = "lenovo,zippo-goodix-fp", "goodix,fingerprint";
+		interrupt-parent = <&tlmm>;
+		interrupts = <118 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&tlmm 119 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&zippo_fp_reset &zippo_fp_irq>;
+		fingerprint-supply = <&zippo_l17a>;
+		status = "disabled";
+	};
+};
