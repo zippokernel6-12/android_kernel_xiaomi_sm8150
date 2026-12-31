@@ -257,6 +257,107 @@ jobs:
           done
           fdtget "$dtb" /soc/qcom,msm-pcm-voice qcom,destroy-cvd >/dev/null
           fdtget "$dtb" /soc/qcom,msm-pcm-loopback-low-latency qcom,msm-pcm-loopback-low-latency >/dev/null
+      - name: Verify inactive Tavil Q6 backends and directional QUAT MI2S
+        shell: bash
+        run: |
+          set -euo pipefail
+          dtb=out/zippo/zippo.dtb
+          q6=/soc/qcom,msm-dai-q6
+          mi2s=/soc/qcom,msm-dai-mi2s
+          value() { fdtget -t u "$dtb" "$1" "$2"; }
+          no_physical_resources() {
+            local node=$1 prop
+            for prop in pinctrl-names pinctrl-0 pinctrl-1 clocks clock-names dmas dma-names; do
+              if fdtget "$dtb" "$node" "$prop" >/dev/null 2>&1; then exit 1; fi
+            done
+          }
+          for node in "$q6" "$mi2s"; do
+            test "$(fdtget -t s "$dtb" "$node" status)" = disabled
+            no_physical_resources "$node"
+          done
+          test "$(fdtget -t s "$dtb" "$q6" compatible)" = qcom,msm-dai-q6
+          test "$(fdtget -t s "$dtb" "$mi2s" compatible)" = qcom,msm-dai-mi2s
+          test "$(fdtget -l "$dtb" "$q6" | wc -l)" = 26
+          test "$(fdtget -l "$dtb" "$mi2s" | wc -l)" = 2
+          while read -r child id has_slim; do
+            node="$q6/$child"
+            test "$(fdtget -t s "$dtb" "$node" status)" = disabled
+            test "$(fdtget -t s "$dtb" "$node" compatible)" = qcom,msm-dai-q6-dev
+            test "$(value "$node" qcom,msm-dai-q6-dev-id)" = "$id"
+            if test "$has_slim" = yes; then
+              test "$(value "$node" qcom,msm-dai-q6-slim-dev-id)" = 0
+            elif fdtget "$dtb" "$node" qcom,msm-dai-q6-slim-dev-id >/dev/null 2>&1; then
+              exit 1
+            fi
+            no_physical_resources "$node"
+          done <<'EOF'
+            qcom,msm-dai-q6-sb-0-rx 16384 no
+            qcom,msm-dai-q6-sb-0-tx 16385 no
+            qcom,msm-dai-q6-sb-1-rx 16386 no
+            qcom,msm-dai-q6-sb-1-tx 16387 no
+            qcom,msm-dai-q6-sb-2-rx 16388 no
+            qcom,msm-dai-q6-sb-2-tx 16389 no
+            qcom,msm-dai-q6-sb-3-rx 16390 no
+            qcom,msm-dai-q6-sb-3-tx 16391 no
+            qcom,msm-dai-q6-sb-4-rx 16392 no
+            qcom,msm-dai-q6-sb-4-tx 16393 no
+            qcom,msm-dai-q6-sb-5-tx 16395 no
+            qcom,msm-dai-q6-be-afe-pcm-rx 224 no
+            qcom,msm-dai-q6-be-afe-pcm-tx 225 no
+            qcom,msm-dai-q6-afe-proxy-rx 241 no
+            qcom,msm-dai-q6-afe-proxy-tx 240 no
+            qcom,msm-dai-q6-incall-record-rx 32771 no
+            qcom,msm-dai-q6-incall-record-tx 32772 no
+            qcom,msm-dai-q6-incall-music-rx 32773 no
+            qcom,msm-dai-q6-incall-music-2-rx 32770 no
+            qcom,msm-dai-q6-sb-5-rx 16394 no
+            qcom,msm-dai-q6-sb-6-rx 16396 no
+            qcom,msm-dai-q6-sb-7-rx 16398 no
+            qcom,msm-dai-q6-sb-7-tx 16399 yes
+            qcom,msm-dai-q6-sb-8-tx 16401 yes
+            qcom,msm-dai-q6-proxy-rx 8194 no
+            qcom,msm-dai-q6-proxy-tx 8195 no
+          EOF
+          for spec in 'rx 6 2' 'tx 7 1'; do
+            read -r direction id mask <<< "$spec"
+            node="$mi2s/qcom,msm-dai-q6-mi2s-quat-$direction"
+            test "$(fdtget -t s "$dtb" "$node" status)" = disabled
+            test "$(fdtget -t s "$dtb" "$node" compatible)" = qcom,msm-dai-q6-mi2s
+            test "$(value "$node" qcom,msm-dai-q6-mi2s-dev-id)" = "$id"
+            test "$(value "$node" qcom,msm-mi2s-lines)" = "$mask"
+            for prop in qcom,msm-mi2s-rx-lines qcom,msm-mi2s-tx-lines; do
+              if fdtget "$dtb" "$node" "$prop" >/dev/null 2>&1; then exit 1; fi
+            done
+            no_physical_resources "$node"
+          done
+          tlmm=/soc/pinctrl@3100000
+          for state in active sleep; do
+            clk="$tlmm/zippo-quat-mi2s-$state-state"
+            data="$tlmm/zippo-quat-mi2s-data-$state-state"
+            test "$(fdtget -t s "$dtb" "$clk" pins)" = "gpio137 gpio138"
+            test "$(fdtget -t s "$dtb" "$data" pins)" = "gpio139 gpio140"
+            for node in "$clk" "$data"; do
+              if test "$state" = active; then
+                test "$(fdtget -t s "$dtb" "$node" function)" = qua_mi2s
+                test "$(value "$node" drive-strength)" = 8
+                fdtget "$dtb" "$node" bias-disable >/dev/null
+              else
+                test "$(fdtget -t s "$dtb" "$node" function)" = gpio
+                test "$(value "$node" drive-strength)" = 2
+                fdtget "$dtb" "$node" bias-pull-down >/dev/null
+                fdtget "$dtb" "$node" input-enable >/dev/null
+              fi
+            done
+            if test "$state" = active; then
+              fdtget "$dtb" "$clk" output-high >/dev/null
+              for prop in output-high output-low; do
+                if fdtget "$dtb" "$data" "$prop" >/dev/null 2>&1; then exit 1; fi
+              done
+            fi
+          done
+          for node in "$q6/qcom,msm-dai-q6-usb-audio-rx" "$q6/qcom,msm-dai-q6-usb-audio-tx" /soc/audio-apr/sound-tavil; do
+            if fdtget -l "$dtb" "$node" >/dev/null 2>&1; then exit 1; fi
+          done
       - name: Verify inactive audio NGD and remotely controlled BAM
         shell: bash
         run: |

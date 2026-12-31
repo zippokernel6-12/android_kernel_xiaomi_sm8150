@@ -1286,3 +1286,49 @@ Extracted C mocks pass twelve fractional-rate/capture/playback
 rejections with no AFE operation, two ordinary 48 kHz paths and the
 inherited non-TDM path. Workflow YAML and Bash blocks parse.
 Full ARM64 link and active audio validation remain pending.
+
+### Inactive Tavil Q6 backends and directional QUAT MI2S
+
+The PCM link repair bd93a88f0aaea662deb8bd40ed70b6369c9b6ce9
+passed DTB (52998185207), Kbuild (52998185168) and Image
+(52998185174). The pinned official Lenovo sm8150-audio.dtsi Tavil
+card lists 51 asoc-cpu phandles/names. Select only its 26 non-USB
+qcom,msm-dai-q6-dev children from msm-audio-lpass.dtsi: 16 SLIMbus
+ports, four AFE PCM/proxy DAIs, four voice record/music DAIs and
+two proxy ports. Their numeric IDs agree with the 6.12 driver's
+msm_dai_q6_dev_probe and DSP headers, including slim-dev-id 0
+for SB7 TX/SB8 TX. No unreferenced SB9/BT/FM, USB, display,
+AUXPCM or TDM devices, clock, GPIO or supply properties are added.
+The parent and each child are explicitly disabled.
+
+lenovo-zippo-sm8150-v2.dts includes lenovo-sm8150/common/
+msm-audio-lpass.dtsi, which overrides dai_mi2s3 to RX mask 2
+(SD1), TX mask 1 (SD0), contrary to the generic 1/2.
+The 6.12 target has one qcom,msm-dai-q6-mi2s node per direction
+and uses qcom,msm-mi2s-lines plus MSM_QUAT_MI2S_RX/TX IDs 6/7.
+Translate the two masks to those split disabled children, not
+legacy ID 3 or a combined rx/tx property. Target validation
+selects direction from the child device name; RX/TX are explicit.
+The Lenovo common card overlay references QUAT clock pins 137/138
+and data pins 139/140 in its active/sleep states. Translate the
+official sm8150-pinctrl.dtsi settings (qua_mi2s 8 mA no pull,
+clock output-high; sleep gpio 2 mA pull-down input). Combine
+the identical SD0/SD1 pin states only; the states have no
+consumer, default pinctrl or clock provider. Do not apply a
+state from either DAI. Later machine-card ownership must
+coordinate the two directions and shared clocks.
+
+For ZIPPO_AUDIO_PCM, the split MI2S DAI removal uses the actual
+interface's AFE port ID via msm_mi2s_get_port_id (QUAT RX/TX
+0x1006/0x1007) rather than the inherited generic MI2S_RX/TX
+port IDs, and the MI2S container depopulates its children on
+remove. Non-Zippo behavior is unchanged. This is not a full
+active teardown or SSR rework. DTB CI enforces the exact 26 Q6
+and two MI2S children, absence of physical resource properties,
+disabled state and the four pin states. Host preprocessor comparison of the non-Zippo remove functions
+is byte-identical; extracted C mocks pass inactive, RX, TX,
+wrong-direction, AFE error and parent depopulation cases. The new
+DTB shell assertions pass against a parsed-source mock and reject
+four deliberately mutated ID, mask, status and drive-strength values.
+Actual DTB compilation and ARM64 build are CI-only. No active machine
+card, amplifier, Type-C accessory path, regulator or Android change.

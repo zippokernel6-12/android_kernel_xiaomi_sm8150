@@ -5981,6 +5981,9 @@ static int msm_dai_q6_dai_mi2s_remove(struct snd_soc_dai *dai)
 		dev_get_drvdata(dai->dev);
 	int rc;
 	bool rx_port_en = false;
+#ifdef CONFIG_ZIPPO_AUDIO_PCM
+	u16 port_id = 0;
+#endif
 
 	/* If AFE port is still up, close it */
 	if (strnstr(dev_name(dai->dev), "rx", strlen(dev_name(dai->dev)))
@@ -5988,12 +5991,26 @@ static int msm_dai_q6_dai_mi2s_remove(struct snd_soc_dai *dai)
 		rx_port_en = true;
 	if (test_bit(STATUS_PORT_STARTED,
 		     mi2s_dai_data->mi2s_dai.mi2s_dai_data.status_mask)) {
+#ifdef CONFIG_ZIPPO_AUDIO_PCM
+		/* The split QUAT endpoints must close their own AFE ports. */
+		rc = msm_mi2s_get_port_id(dai->id, rx_port_en ?
+					  SNDRV_PCM_STREAM_PLAYBACK :
+					  SNDRV_PCM_STREAM_CAPTURE, &port_id);
+		if (!rc)
+			rc = afe_close(port_id);
+#else
 		if (rx_port_en)
 			rc = afe_close(MI2S_RX); /* can block */
 		else
 			rc = afe_close(MI2S_TX); /* can block */
+#endif
 		if (rc < 0)
+#ifdef CONFIG_ZIPPO_AUDIO_PCM
+			dev_err(dai->dev, "fail to close MI2S DAI %d port %#x: %d\n",
+				dai->id, port_id, rc);
+#else
 			dev_err(dai->dev, "fail to close MI2S_RX port\n");
+#endif
 		clear_bit(STATUS_PORT_STARTED,
 			  mi2s_dai_data->mi2s_dai.mi2s_dai_data.status_mask);
 	}
@@ -8303,6 +8320,9 @@ static int msm_dai_mi2s_q6_probe(struct platform_device *pdev)
 
 static int msm_dai_mi2s_q6_remove_int(struct platform_device *pdev)
 {
+#ifdef CONFIG_ZIPPO_AUDIO_PCM
+	of_platform_depopulate(&pdev->dev);
+#endif
 	return 0;
 }
 

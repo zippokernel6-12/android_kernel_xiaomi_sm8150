@@ -120,7 +120,7 @@
 		status = "disabled";
 	};
 
-	/* Logical frontends from Lenovo msm-audio-lpass.dtsi; no physical DAIs. */
+	/* Logical frontends from Lenovo msm-audio-lpass.dtsi. */
 	qcom,msm-pcm {
 		compatible = "qcom,msm-pcm-dsp";
 		qcom,msm-pcm-dsp-id = <0>;
@@ -217,6 +217,194 @@
 		status = "disabled";
 	};
 
+	/* Tavil card's Q6 backend subset; no USB or unverified physical routes. */
+	qcom,msm-dai-q6 {
+		compatible = "qcom,msm-dai-q6";
+		status = "disabled";
+
+		zippo_sb_0_rx: qcom,msm-dai-q6-sb-0-rx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16384>;
+			status = "disabled";
+		};
+
+		zippo_sb_0_tx: qcom,msm-dai-q6-sb-0-tx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16385>;
+			status = "disabled";
+		};
+
+		zippo_sb_1_rx: qcom,msm-dai-q6-sb-1-rx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16386>;
+			status = "disabled";
+		};
+
+		zippo_sb_1_tx: qcom,msm-dai-q6-sb-1-tx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16387>;
+			status = "disabled";
+		};
+
+		zippo_sb_2_rx: qcom,msm-dai-q6-sb-2-rx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16388>;
+			status = "disabled";
+		};
+
+		zippo_sb_2_tx: qcom,msm-dai-q6-sb-2-tx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16389>;
+			status = "disabled";
+		};
+
+		zippo_sb_3_rx: qcom,msm-dai-q6-sb-3-rx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16390>;
+			status = "disabled";
+		};
+
+		zippo_sb_3_tx: qcom,msm-dai-q6-sb-3-tx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16391>;
+			status = "disabled";
+		};
+
+		zippo_sb_4_rx: qcom,msm-dai-q6-sb-4-rx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16392>;
+			status = "disabled";
+		};
+
+		zippo_sb_4_tx: qcom,msm-dai-q6-sb-4-tx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16393>;
+			status = "disabled";
+		};
+
+		zippo_sb_5_tx: qcom,msm-dai-q6-sb-5-tx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16395>;
+			status = "disabled";
+		};
+
+		zippo_afe_pcm_rx: qcom,msm-dai-q6-be-afe-pcm-rx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <224>;
+			status = "disabled";
+		};
+
+		zippo_afe_pcm_tx: qcom,msm-dai-q6-be-afe-pcm-tx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <225>;
+			status = "disabled";
+		};
+
+		zippo_afe_proxy_rx: qcom,msm-dai-q6-afe-proxy-rx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <241>;
+			status = "disabled";
+		};
+
+		zippo_afe_proxy_tx: qcom,msm-dai-q6-afe-proxy-tx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <240>;
+			status = "disabled";
+		};
+
+		zippo_incall_record_rx: qcom,msm-dai-q6-incall-record-rx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <32771>;
+			status = "disabled";
+		};
+
+		zippo_incall_record_tx: qcom,msm-dai-q6-incall-record-tx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <32772>;
+			status = "disabled";
+		};
+
+		zippo_incall_music_rx: qcom,msm-dai-q6-incall-music-rx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <32773>;
+			status = "disabled";
+		};
+
+		zippo_incall_music_2_rx: qcom,msm-dai-q6-incall-music-2-rx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <32770>;
+			status = "disabled";
+		};
+
+		zippo_sb_5_rx: qcom,msm-dai-q6-sb-5-rx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16394>;
+			status = "disabled";
+		};
+
+		zippo_sb_6_rx: qcom,msm-dai-q6-sb-6-rx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16396>;
+			status = "disabled";
+		};
+
+		zippo_sb_7_rx: qcom,msm-dai-q6-sb-7-rx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16398>;
+			status = "disabled";
+		};
+
+		zippo_sb_7_tx: qcom,msm-dai-q6-sb-7-tx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16399>;
+			qcom,msm-dai-q6-slim-dev-id = <0>;
+			status = "disabled";
+		};
+
+		zippo_sb_8_tx: qcom,msm-dai-q6-sb-8-tx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <16401>;
+			qcom,msm-dai-q6-slim-dev-id = <0>;
+			status = "disabled";
+		};
+
+		zippo_proxy_rx: qcom,msm-dai-q6-proxy-rx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <8194>;
+			status = "disabled";
+		};
+
+		zippo_proxy_tx: qcom,msm-dai-q6-proxy-tx {
+			compatible = "qcom,msm-dai-q6-dev";
+			qcom,msm-dai-q6-dev-id = <8195>;
+			status = "disabled";
+		};
+	};
+
+	/*
+	 * Lenovo overrides QUAT RX/TX to SD1/SD0. The 6.12 driver
+	 * uses separate RX/TX IDs and a single line mask per child.
+	 * The future machine card, not these children, owns pinctrl.
+	 */
+	qcom,msm-dai-mi2s {
+		compatible = "qcom,msm-dai-mi2s";
+		status = "disabled";
+
+		zippo_quat_mi2s_rx: qcom,msm-dai-q6-mi2s-quat-rx {
+			compatible = "qcom,msm-dai-q6-mi2s";
+			qcom,msm-dai-q6-mi2s-dev-id = <6>;
+			qcom,msm-mi2s-lines = <2>;
+			status = "disabled";
+		};
+
+		zippo_quat_mi2s_tx: qcom,msm-dai-q6-mi2s-quat-tx {
+			compatible = "qcom,msm-dai-q6-mi2s";
+			qcom,msm-dai-q6-mi2s-dev-id = <7>;
+			qcom,msm-mi2s-lines = <1>;
+			status = "disabled";
+		};
+	};
+
 	audio-apr {
 		compatible = "qcom,msm-audio-apr";
 		qcom,subsys-name = "apr_adsp";
@@ -243,6 +431,38 @@
 };
 
 &tlmm {
+	/* Unreferenced until the card and shared MI2S clock ownership are ported. */
+	zippo_quat_mi2s_active: zippo-quat-mi2s-active-state {
+		pins = "gpio137", "gpio138";
+		function = "qua_mi2s";
+		drive-strength = <8>;
+		bias-disable;
+		output-high;
+	};
+
+	zippo_quat_mi2s_sleep: zippo-quat-mi2s-sleep-state {
+		pins = "gpio137", "gpio138";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		input-enable;
+	};
+
+	zippo_quat_mi2s_data_active: zippo-quat-mi2s-data-active-state {
+		pins = "gpio139", "gpio140";
+		function = "qua_mi2s";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	zippo_quat_mi2s_data_sleep: zippo-quat-mi2s-data-sleep-state {
+		pins = "gpio139", "gpio140";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		input-enable;
+	};
+
 	zippo_wcd_irq_default: zippo-wcd-irq-state {
 		pins = "gpio123";
 		function = "gpio";
