@@ -21,6 +21,7 @@ properties:
     enum:
       - qcom,slim-ngd-v1.5.0        # for MSM8996
       - qcom,slim-ngd-v2.1.0        # for SDM845
+      - qcom,sm8150-slim-ngd       # message pipes discovered from NGD status
 
   reg:
     maxItems: 1
@@ -33,6 +34,13 @@ properties:
 
   dmas:
     maxItems: 2
+
+  qcom,slim-bam:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Remotely controlled BAM provider. On SM8150 the RX message pipe
+      is read from the NGD status register and TX is the next pipe,
+      so no fixed pipe index is encoded in the device tree.
 
   dma-names:
     items:
@@ -63,9 +71,25 @@ required:
   - reg
   - "#address-cells"
   - "#size-cells"
-  - dmas
-  - dma-names
   - interrupts
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: qcom,sm8150-slim-ngd
+    then:
+      required:
+        - qcom,slim-bam
+      properties:
+        dmas: false
+        dma-names: false
+    else:
+      required:
+        - dmas
+        - dma-names
+      properties:
+        qcom,slim-bam: false
 
 additionalProperties: false
 

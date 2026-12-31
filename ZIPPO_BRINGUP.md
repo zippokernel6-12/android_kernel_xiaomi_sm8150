@@ -907,7 +907,7 @@ behavior still need runtime validation.
 The Lenovo SLIM controller at 0x171c0000 and BAM at 0x17184000 use
 legacy discovery of the message pipe indices from live registers.
 The target already selects the NGD and BAM drivers; do not guess
-pipe indices or add provider nodes yet. Audio ION/SMMU stream 0x1b21,
+pipe indices. The disabled provider preparation is described below. Audio ION/SMMU stream 0x1b21,
 WCD934x S4A/BOB rails, cpe_9340 firmware and TFA9874 sequencing need
 separate verified translations. No additional regulator vote or
 firmware request is enabled.
@@ -932,3 +932,74 @@ its existing four directories. The extracted APR open routine passed
 mock tests for invalid parameters, timeout, successful positive waits
 and an existing handle. All three workflow YAML files and Bash run
 blocks parsed successfully. Full ARM64 compilation/link is CI-only.
+
+### Inactive audio SLIMbus NGD / BAM integration
+
+The official Lenovo kernel remains 5ec6f5cefe75eb3983a8413cb63a2718f64f4c20.
+sm8150.dtsi describes the audio NGD (cell-index 1) at 0x171c0000
+and its BAM at 0x17184000, each with a 0x2c000 register range and
+GIC SPI 163/164 respectively. The old slim-msm-ngd.c requests a
+high-level NGD IRQ, assigns EE 1, and invokes msm_slim_sps_init()
+with remote=true. slim-msm.c sets SPS_BAM_MGR_DEVICE_REMOTE and
+SPS_BAM_MGR_MULTI_EE and skips security configuration in this case.
+The old SPS sps_bam.c requests a high-level BAM IRQ when resource
+confirmation is not requested; the SLIM BAM setup does not request
+that mode. The shared 6.12 BAM binding lists SM8150 under v1.7.4
+with v1.7.0 fallback; this layout still needs confirmation for the
+actual audio BAM. Preserve remote ownership, no global reset or
+invented local clock.
+
+slim-msm-ngd.c uses NGD_BASE(cell-index, ver) + NGD_STATUS (0x4).
+For index 1 and nonzero version this offset is 0x1000 + 0x4;
+a zero version uses 0x800 instead. The old slim-msm.c decodes
+RX message queue pipe = (status & 0x3fc) >> 2 and TX = RX + 1.
+qcom,apps-ch-pipes = 0x780000 describes data ports, not a fixed
+pair of message pipes. Do not copy the example static pipes from
+the 6.12 binding or any other board. The new SM8150-only compatible
+requires qcom,slim-bam (no static dmas); its NGD version-zero and
+all-ones register readings are rejected and pipe 31 is reserved by
+the target BAM global IRQ bit. Decode the pair once per DMA setup
+after the QMI audio power response. Request actual channel numbers
+through the OF DMA provider's xlate function under the registration
+lock; the BAM provider validates the channel index against its
+registered count. No mapping via dynamically allocated Linux channel
+IDs. Legacy static dmas clients retain their original selection.
+
+Allocate RX and TX resources before submitting the RX queue. On a
+failed TX allocation or RX queue submission, unwind the completed
+allocations and do not enable message queues. Check descriptor
+submission results and remove the timed-out TX completion pointer
+before returning. Add the BAM virt-dma synchronization callback
+for terminate_sync. The dynamic profile propagates power-up errors
+instead of registering an unusable controller; when a previously
+registered instance fails the capability handshake, quiesce its
+queues and retain DMA buffers for teardown rather than freeing them
+under registered clients. Static client runtime-resume semantics
+remain as before. Complete DMA ownership, late callbacks, worker/SSR
+lifetime and recovery are not verified on hardware.
+
+Both controller nodes and the NGD child remain disabled, as do
+the ADSP and legacy APR platform nodes. The old SPS reads its
+BAM pipe count and revision from live registers; the target remote
+BAM driver requires num-channels and qcom,num-ees when there is no
+local clock. Do not invent these values or a clock; the incomplete
+BAM description intentionally cannot probe until this is resolved.
+The old IOMMU child lists SID/mask 0x1b46/0x8, 0x1b4d/0x2,
+0x1b50/0x1 and qcom,iommu-s1-bypass; these are not an established
+6.12 DMA mapping, so no iommus or identity translation is selected.
+No codec client, firmware request, rail voltage or amplifier
+activation. Device/common and target Android heads remain unchanged
+(e641870/ad80a6f, a9d0a04/55dd233); no additional vendor or HAL
+change is needed for this inactive transport step.
+
+Local host GCC mocks exercised all 256 encoded pipe values, static
+channel selection, RX/TX allocation and RX submission failures,
+and OF DMA spec translation (missing node/provider, rejected
+channel, error propagation, success and lock balance). YAML and
+Bash syntax and the new binding's conditional selection passed
+standalone validation; full dt-schema, ARM64 build/link and actual
+DTB compile are not locally available. CI explicitly compiles NGD,
+OF DMA and BAM objects, checks the Image built-in objects, and checks
+the disabled DT resources, dynamic phandle and absence of guessed
+pipe indices, IOMMU configuration or BAM count/clock parameters.
+No boot image or hardware enable.

@@ -212,6 +212,32 @@ jobs:
           test "$(fdtget -t s "$dtb" /soc/audio-apr qcom,subsys-name)" = apr_adsp
           test "$(fdtget -t s "$dtb" /soc/adsp-loader compatible)" = qcom,adsp-loader
           test "$(fdtget -t u "$dtb" /soc/adsp-loader qcom,adsp-state)" = 0
+      - name: Verify inactive audio NGD and remotely controlled BAM
+        shell: bash
+        run: |
+          set -euo pipefail
+          dtb=out/zippo/zippo.dtb
+          bam=/soc/dma-controller@17184000
+          ngd=/soc/slim-ngd@171c0000
+          for node in "$bam" "$ngd" "$ngd/slim@1"; do
+            test "$(fdtget -t s "$dtb" "$node" status)" = disabled
+          done
+          test "$(fdtget -t x "$dtb" "$bam" reg)" = "0 17184000 0 2c000"
+          test "$(fdtget -t x "$dtb" "$ngd" reg)" = "0 171c0000 0 2c000"
+          test "$(fdtget -t u "$dtb" "$bam" interrupts)" = "0 164 4"
+          test "$(fdtget -t u "$dtb" "$ngd" interrupts)" = "0 163 4"
+          test "$(fdtget -t u "$dtb" "$bam" qcom,ee)" = 1
+          test "$(fdtget -t u "$dtb" "$bam" '#dma-cells')" = 1
+          fdtget "$dtb" "$bam" qcom,controlled-remotely
+          test "$(fdtget -t s "$dtb" "$ngd" compatible)" = qcom,sm8150-slim-ngd
+          test "$(fdtget -t u "$dtb" "$ngd" qcom,slim-bam)" = "$(fdtget -t u "$dtb" "$bam" phandle)"
+          test "$(fdtget -t u "$dtb" "$ngd/slim@1" reg)" = 1
+          for prop in dmas dma-names iommus; do
+            if fdtget "$dtb" "$ngd" "$prop" >/dev/null 2>&1; then exit 1; fi
+          done
+          for prop in num-channels qcom,num-ees clocks iommus; do
+            if fdtget "$dtb" "$bam" "$prop" >/dev/null 2>&1; then exit 1; fi
+          done
       - name: Verify disabled Goodix fingerprint resources
         shell: bash
         run: |

@@ -8,6 +8,7 @@ on:
       - 'Kbuild'
       - 'sound/soc/qcom/Kconfig'
       - 'techpack/audio/**'
+      - 'Documentation/devicetree/bindings/slimbus/qcom,slim-ngd.yaml'
       - 'arch/arm64/boot/dts/**'
       - 'arch/arm64/boot/Makefile'
       - 'scripts/zippo/check_reserved_memory.py'
@@ -175,6 +176,9 @@ jobs:
           done
           test ! -e out/techpack/audio/dsp/q6core.o
           test ! -e out/techpack/audio/asoc/built-in.a
+          for obj in drivers/slimbus/qcom-ngd-ctrl drivers/dma/of-dma drivers/dma/qcom/bam_dma; do
+            test -s "out/$obj.o"
+          done
       - name: Verify experimental artifacts and record provenance
         shell: bash
         run: |

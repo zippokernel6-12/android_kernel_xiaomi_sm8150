@@ -11,6 +11,11 @@ on:
       - '.github/workflows/zippo-kbuild.yml'
       - 'drivers/input/fingerprint/**'
       - 'drivers/input/rmi4/rmi_i2c.c'
+      - 'drivers/slimbus/**'
+      - 'drivers/dma/of-dma.c'
+      - 'drivers/dma/qcom/bam_dma.c'
+      - 'include/linux/of_dma.h'
+      - 'Documentation/devicetree/bindings/slimbus/qcom,slim-ngd.yaml'
       - 'include/linux/netlink.h'
       - 'include/uapi/linux/goodix_fp.h'
       - 'net/netlink/**'
@@ -36,6 +41,12 @@ jobs:
         run: |
           grep -Fx CONFIG_ZIPPO_AUDIO_TRANSPORT=y out/.config
           make O=out ARCH=arm64 LLVM=1 -j2 techpack/audio/
+      - name: Build NGD and BAM DMA transport objects
+        run: |
+          grep -Fx CONFIG_SLIM_QCOM_NGD_CTRL=y out/.config
+          grep -Fx CONFIG_QCOM_BAM_DMA=y out/.config
+          grep -Fx CONFIG_DMA_OF=y out/.config
+          make O=out ARCH=arm64 LLVM=1 -j2 drivers/slimbus/qcom-ngd-ctrl.o drivers/dma/of-dma.o drivers/dma/qcom/bam_dma.o
       - name: Preserve diagnostics
         if: always()
         uses: actions/upload-artifact@v4

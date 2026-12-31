@@ -10,6 +10,8 @@
 #include <linux/platform_device.h>
 #include <linux/dma-mapping.h>
 #include <linux/dmaengine.h>
+#include <linux/bitfield.h>
+#include <linux/of_dma.h>
 #include <linux/slimbus.h>
 #include <linux/delay.h>
 #include <linux/pm_runtime.h>
@@ -30,6 +32,9 @@
 #define	NGD_CFG_TX_MSGQ_EN	BIT(2)
 #define	NGD_STATUS		0x4
 #define NGD_LADDR		BIT(1)
+#define NGD_MSGQ_PIPE_MASK	GENMASK(9, 2)
+/* BAM interrupt source bit 31 is reserved for the global BAM IRQ. */
+#define NGD_BAM_MAX_PIPE	30
 #define	NGD_RX_MSGQ_CFG		0x8
 #define	NGD_INT_EN		0x10
 #define	NGD_INT_RECFG_DONE	BIT(24)
@@ -176,6 +181,10 @@ struct qcom_slim_ngd_ctrl {
 	int tx_tail;
 	int tx_head;
 	u32 ver;
+	u32 rx_pipe;
+	bool dynamic_msgq;
+	bool controller_registered;
+	bool msgq_stopping;
 };
 
 enum slimbus_mode_enum_type_v01 {
@@ -538,7 +547,7 @@ static u32 *qcom_slim_ngd_tx_msg_get(struct qcom_slim_ngd_ctrl *ctrl, int len,
 	 * even when the remote power-up request failed, so a transfer can
 	 * get here with the controller still asleep.
 	 */
-	if (!ctrl->tx_base ||
+	if (!ctrl->tx_base || READ_ONCE(ctrl->msgq_stopping) ||
 	    (ctrl->tx_tail + 1) % QCOM_SLIM_NGD_DESC_NUM == ctrl->tx_head) {
 		spin_unlock_irqrestore(&ctrl->tx_buf_lock, flags);
 		return NULL;
@@ -576,6 +585,7 @@ static int qcom_slim_ngd_tx_msg_post(struct qcom_slim_ngd_ctrl *ctrl,
 	struct qcom_slim_ngd_dma_desc *desc;
 	unsigned long flags;
 	int index, offset;
+	dma_cookie_t cookie;
 
 	spin_lock_irqsave(&ctrl->tx_buf_lock, flags);
 	offset = buf - ctrl->tx_base;
@@ -593,13 +603,19 @@ static int qcom_slim_ngd_tx_msg_post(struct qcom_slim_ngd_ctrl *ctrl,
 						DMA_PREP_INTERRUPT);
 	if (!desc->desc) {
 		dev_err(ctrl->dev, "unable to prepare channel\n");
+		desc->comp = NULL;
 		spin_unlock_irqrestore(&ctrl->tx_buf_lock, flags);
 		return -EINVAL;
 	}
 
 	desc->desc->callback = qcom_slim_ngd_tx_msg_dma_cb;
 	desc->desc->callback_param = desc;
-	desc->desc->cookie = dmaengine_submit(desc->desc);
+	cookie = dmaengine_submit(desc->desc);
+	if (dma_submit_error(cookie)) {
+		desc->comp = NULL;
+		spin_unlock_irqrestore(&ctrl->tx_buf_lock, flags);
+		return cookie;
+	}
 	dma_async_issue_pending(ctrl->dma_tx_channel);
 	spin_unlock_irqrestore(&ctrl->tx_buf_lock, flags);
 
@@ -633,7 +649,13 @@ static void qcom_slim_ngd_rx_msgq_cb(void *args)
 	struct qcom_slim_ngd_dma_desc *desc = args;
 	struct qcom_slim_ngd_ctrl *ctrl = desc->ctrl;
 
+	if (READ_ONCE(ctrl->msgq_stopping))
+		return;
+
 	qcom_slim_ngd_rx(ctrl, (u8 *)desc->base);
+	if (READ_ONCE(ctrl->msgq_stopping))
+		return;
+
 	/* Add descriptor back to the queue */
 	desc->desc = dmaengine_prep_slave_single(ctrl->dma_rx_channel,
 					desc->phys, SLIM_MSGQ_BUF_LEN,
@@ -646,7 +668,9 @@ static void qcom_slim_ngd_rx_msgq_cb(void *args)
 
 	desc->desc->callback = qcom_slim_ngd_rx_msgq_cb;
 	desc->desc->callback_param = desc;
-	desc->desc->cookie = dmaengine_submit(desc->desc);
+	desc->cookie = dmaengine_submit(desc->desc);
+	if (dma_submit_error(desc->cookie))
+		return;
 	dma_async_issue_pending(ctrl->dma_rx_channel);
 }
 
@@ -671,11 +695,55 @@ static int qcom_slim_ngd_post_rx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 
 		desc->desc->callback = qcom_slim_ngd_rx_msgq_cb;
 		desc->desc->callback_param = desc;
-		desc->desc->cookie = dmaengine_submit(desc->desc);
+		desc->cookie = dmaengine_submit(desc->desc);
+		if (dma_submit_error(desc->cookie))
+			return desc->cookie;
 	}
 	dma_async_issue_pending(ctrl->dma_rx_channel);
 
 	return 0;
+}
+
+/* The SM8150 downstream NGD reads RX from STATUS[9:2], TX is RX + 1. */
+static int qcom_slim_ngd_msgq_pipe(u32 status, u32 *rx)
+{
+	u32 pipe = FIELD_GET(NGD_MSGQ_PIPE_MASK, status);
+
+	if (pipe >= NGD_BAM_MAX_PIPE)
+		return -EINVAL;
+
+	*rx = pipe;
+	return 0;
+}
+
+static struct dma_chan *qcom_slim_ngd_request_msgq(struct qcom_slim_ngd_ctrl *ctrl,
+						 bool tx)
+{
+	struct of_phandle_args spec = { .args_count = 1 };
+	struct dma_chan *chan;
+	u32 cells;
+
+	if (!ctrl->dynamic_msgq)
+		return dma_request_chan(ctrl->dev, tx ? "tx" : "rx");
+
+	spec.np = of_parse_phandle(ctrl->dev->of_node, "qcom,slim-bam", 0);
+	if (!spec.np)
+		return ERR_PTR(-EINVAL);
+
+	if (!of_device_is_available(spec.np) ||
+	    !of_device_is_compatible(spec.np, "qcom,bam-v1.7.0") ||
+	    !of_property_read_bool(spec.np, "qcom,controlled-remotely") ||
+	    of_property_read_u32(spec.np, "#dma-cells", &cells) ||
+	    cells != 1) {
+		chan = ERR_PTR(-EINVAL);
+		goto put_node;
+	}
+
+	spec.args[0] = ctrl->rx_pipe + tx;
+	chan = of_dma_request_slave_channel_by_spec(&spec);
+put_node:
+	of_node_put(spec.np);
+	return chan;
 }
 
 static int qcom_slim_ngd_init_rx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
@@ -683,7 +751,7 @@ static int qcom_slim_ngd_init_rx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 	struct device *dev = ctrl->dev;
 	int ret, size;
 
-	ctrl->dma_rx_channel = dma_request_chan(dev, "rx");
+	ctrl->dma_rx_channel = qcom_slim_ngd_request_msgq(ctrl, false);
 	if (IS_ERR(ctrl->dma_rx_channel)) {
 		dev_err(dev, "Failed to request RX dma channel");
 		ret = PTR_ERR(ctrl->dma_rx_channel);
@@ -699,18 +767,8 @@ static int qcom_slim_ngd_init_rx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 		goto rel_rx;
 	}
 
-	ret = qcom_slim_ngd_post_rx_msgq(ctrl);
-	if (ret) {
-		dev_err(dev, "post_rx_msgq() failed 0x%x\n", ret);
-		goto rx_post_err;
-	}
-
 	return 0;
 
-rx_post_err:
-	dmaengine_terminate_sync(ctrl->dma_rx_channel);
-	dma_free_coherent(dev, size, ctrl->rx_base, ctrl->rx_phys_base);
-	ctrl->rx_base = NULL;
 rel_rx:
 	dma_release_channel(ctrl->dma_rx_channel);
 	ctrl->dma_rx_channel = NULL;
@@ -724,7 +782,7 @@ static int qcom_slim_ngd_init_tx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 	int ret = 0;
 	int size;
 
-	ctrl->dma_tx_channel = dma_request_chan(dev, "tx");
+	ctrl->dma_tx_channel = qcom_slim_ngd_request_msgq(ctrl, true);
 	if (IS_ERR(ctrl->dma_tx_channel)) {
 		dev_err(dev, "Failed to request TX dma channel");
 		ret = PTR_ERR(ctrl->dma_tx_channel);
@@ -736,7 +794,7 @@ static int qcom_slim_ngd_init_tx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 	ctrl->tx_base = dma_alloc_coherent(dev, size, &ctrl->tx_phys_base,
 					   GFP_KERNEL);
 	if (!ctrl->tx_base) {
-		ret = -EINVAL;
+		ret = -ENOMEM;
 		goto rel_tx;
 	}
 
@@ -752,20 +810,38 @@ rel_tx:
 	return ret;
 }
 
+static int qcom_slim_ngd_exit_dma(struct qcom_slim_ngd_ctrl *ctrl);
+
 static int qcom_slim_ngd_init_dma(struct qcom_slim_ngd_ctrl *ctrl)
 {
-	int ret = 0;
+	int ret;
+
+	if (ctrl->dynamic_msgq) {
+		u32 status = readl_relaxed(ctrl->ngd->base + NGD_STATUS);
+
+		ret = qcom_slim_ngd_msgq_pipe(status, &ctrl->rx_pipe);
+		if (ret)
+			return ret;
+	}
 
 	ret = qcom_slim_ngd_init_rx_msgq(ctrl);
-	if (ret) {
-		dev_err(ctrl->dev, "rx dma init failed\n");
+	if (ret)
 		return ret;
-	}
 
 	ret = qcom_slim_ngd_init_tx_msgq(ctrl);
 	if (ret)
-		dev_err(ctrl->dev, "tx dma init failed\n");
+		goto err_dma;
 
+	/* Do not start receiving capability messages until TX is ready. */
+	WRITE_ONCE(ctrl->msgq_stopping, false);
+	ret = qcom_slim_ngd_post_rx_msgq(ctrl);
+	if (ret)
+		goto err_dma;
+
+	return 0;
+
+err_dma:
+	qcom_slim_ngd_exit_dma(ctrl);
 	return ret;
 }
 
@@ -791,6 +867,19 @@ static irqreturn_t qcom_slim_ngd_interrupt(int irq, void *d)
 	writel(stat, base + NGD_INT_CLR);
 
 	return IRQ_HANDLED;
+}
+
+static void qcom_slim_ngd_forget_tx_completion(struct qcom_slim_ngd_ctrl *ctrl,
+					      struct completion *comp)
+{
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&ctrl->tx_buf_lock, flags);
+	for (i = 0; i < QCOM_SLIM_NGD_DESC_NUM; i++)
+		if (ctrl->txdesc[i].comp == comp)
+			ctrl->txdesc[i].comp = NULL;
+	spin_unlock_irqrestore(&ctrl->tx_buf_lock, flags);
 }
 
 static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
@@ -908,6 +997,7 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 	if (!time_left) {
 		dev_err(sctrl->dev, "TX timed out:MC:0x%x,mt:0x%x", txn->mc,
 					txn->mt);
+		qcom_slim_ngd_forget_tx_completion(ctrl, &tx_sent);
 		mutex_unlock(&ctrl->tx_lock);
 		return -ETIMEDOUT;
 	}
@@ -1237,8 +1327,15 @@ static int qcom_slim_ngd_get_laddr(struct slim_controller *ctrl,
 
 static int qcom_slim_ngd_exit_dma(struct qcom_slim_ngd_ctrl *ctrl)
 {
+	WRITE_ONCE(ctrl->msgq_stopping, true);
 	if (ctrl->dma_rx_channel) {
 		dmaengine_terminate_sync(ctrl->dma_rx_channel);
+		/* A callback already running may have submitted one last request. */
+		if (ctrl->dynamic_msgq) {
+			dmaengine_terminate_sync(ctrl->dma_rx_channel);
+			if (!ctrl->controller_registered)
+				cancel_work_sync(&ctrl->m_work);
+		}
 		dma_free_coherent(ctrl->dev,
 				  QCOM_SLIM_NGD_DESC_NUM * SLIM_MSGQ_BUF_LEN,
 				  ctrl->rx_base, ctrl->rx_phys_base);
@@ -1260,13 +1357,27 @@ static int qcom_slim_ngd_exit_dma(struct qcom_slim_ngd_ctrl *ctrl)
 	return 0;
 }
 
-static void qcom_slim_ngd_setup(struct qcom_slim_ngd_ctrl *ctrl)
+static int qcom_slim_ngd_setup(struct qcom_slim_ngd_ctrl *ctrl)
 {
 	u32 cfg = readl_relaxed(ctrl->ngd->base);
+	int ret;
 
 	if (ctrl->state == QCOM_SLIM_NGD_CTRL_DOWN ||
-		ctrl->state == QCOM_SLIM_NGD_CTRL_ASLEEP)
-		qcom_slim_ngd_init_dma(ctrl);
+	    ctrl->state == QCOM_SLIM_NGD_CTRL_ASLEEP) {
+		if (ctrl->dynamic_msgq) {
+			/* Quiesce retained message queues before replacing DMA. */
+			if (ctrl->dma_rx_channel || ctrl->dma_tx_channel)
+				return -EBUSY;
+			cfg &= ~(NGD_CFG_RX_MSGQ_EN | NGD_CFG_TX_MSGQ_EN);
+			writel(cfg, ctrl->ngd->base);
+		}
+		ret = qcom_slim_ngd_init_dma(ctrl);
+		if (ret)
+			return ret;
+	}
+
+	if (!ctrl->dma_rx_channel || !ctrl->dma_tx_channel)
+		return -ENODEV;
 
 	/* By default enable message queues */
 	cfg |= NGD_CFG_RX_MSGQ_EN;
@@ -1277,6 +1388,7 @@ static void qcom_slim_ngd_setup(struct qcom_slim_ngd_ctrl *ctrl)
 		cfg |= NGD_CFG_ENABLE;
 
 	writel_relaxed(cfg, ctrl->ngd->base);
+	return 0;
 }
 
 static int qcom_slim_ngd_power_up(struct qcom_slim_ngd_ctrl *ctrl)
@@ -1307,6 +1419,12 @@ static int qcom_slim_ngd_power_up(struct qcom_slim_ngd_ctrl *ctrl)
 	/* Version info in 16 MSbits */
 	ctrl->ver >>= 16;
 
+	/* The downstream version-zero NGD layout uses a different offset. */
+	if (ctrl->dynamic_msgq && (!ctrl->ver || ctrl->ver == 0xffff)) {
+		ret = -ENODEV;
+		goto power_off;
+	}
+
 	laddr = readl_relaxed(ngd->base + NGD_STATUS);
 	if (laddr & NGD_LADDR) {
 		/*
@@ -1317,7 +1435,9 @@ static int qcom_slim_ngd_power_up(struct qcom_slim_ngd_ctrl *ctrl)
 			dev_info(ctrl->dev, "Subsys restart: ADSP active framer\n");
 			return 0;
 		}
-		qcom_slim_ngd_setup(ctrl);
+		ret = qcom_slim_ngd_setup(ctrl);
+		if (ret)
+			goto power_off;
 		return 0;
 	}
 
@@ -1332,15 +1452,32 @@ static int qcom_slim_ngd_power_up(struct qcom_slim_ngd_ctrl *ctrl)
 
 	writel_relaxed(rx_msgq|SLIM_RX_MSGQ_TIMEOUT_VAL,
 				ngd->base + NGD_RX_MSGQ_CFG);
-	qcom_slim_ngd_setup(ctrl);
+	ret = qcom_slim_ngd_setup(ctrl);
+	if (ret)
+		goto power_off;
 
 	time_left = wait_for_completion_timeout(&ctrl->reconf, HZ);
 	if (!time_left) {
 		dev_err(ctrl->dev, "capability exchange timed-out\n");
-		return -ETIMEDOUT;
+		ret = -ETIMEDOUT;
+		if (ctrl->dynamic_msgq) {
+			u32 cfg = readl_relaxed(ngd->base);
+
+			writel(cfg & ~(NGD_CFG_RX_MSGQ_EN | NGD_CFG_TX_MSGQ_EN),
+			       ngd->base);
+			WRITE_ONCE(ctrl->msgq_stopping, true);
+			if (!ctrl->controller_registered)
+				qcom_slim_ngd_exit_dma(ctrl);
+		}
+		goto power_off;
 	}
 
 	return 0;
+
+power_off:
+	if (ctrl->dynamic_msgq && qcom_slim_qmi_power_request(ctrl, false))
+		dev_warn(ctrl->dev, "failed to release NGD power vote\n");
+	return ret;
 }
 
 static void qcom_slim_ngd_notify_slaves(struct qcom_slim_ngd_ctrl *ctrl)
@@ -1369,6 +1506,9 @@ static void qcom_slim_ngd_master_worker(struct work_struct *work)
 	int ret = 0;
 
 	ctrl = container_of(work, struct qcom_slim_ngd_ctrl, m_work);
+	if (READ_ONCE(ctrl->msgq_stopping))
+		return;
+
 	txn.dt = SLIM_MSG_DEST_LOGICALADDR;
 	txn.ec = 0;
 	txn.mc = SLIM_USR_MC_REPORT_SATELLITE;
@@ -1394,7 +1534,9 @@ capability_retry:
 			dev_err(ctrl->dev, "unexpected state:%d\n",
 						ctrl->state);
 
-		if (ctrl->state == QCOM_SLIM_NGD_CTRL_DOWN)
+		if (ctrl->state == QCOM_SLIM_NGD_CTRL_DOWN &&
+		    (!ctrl->dynamic_msgq || ctrl->controller_registered) &&
+		    !READ_ONCE(ctrl->msgq_stopping))
 			qcom_slim_ngd_notify_slaves(ctrl);
 
 	} else if (ret == -EIO) {
@@ -1436,14 +1578,19 @@ static int qcom_slim_ngd_runtime_resume(struct device *dev)
 		ctrl->state = QCOM_SLIM_NGD_CTRL_AWAKE;
 	}
 
-	return 0;
+	/* Keep the pre-existing static-DMA SSR behavior. */
+	return ctrl->dynamic_msgq ? ret : 0;
 }
 
 static int qcom_slim_ngd_enable(struct qcom_slim_ngd_ctrl *ctrl, bool enable)
 {
 	if (enable) {
-		int ret = qcom_slim_qmi_init(ctrl, false);
+		int ret;
 
+		if (ctrl->controller_registered)
+			return 0;
+
+		ret = qcom_slim_qmi_init(ctrl, false);
 		if (ret) {
 			dev_err(ctrl->dev, "qmi init fail, ret:%d, state:%d\n",
 				ret, ctrl->state);
@@ -1453,9 +1600,15 @@ static int qcom_slim_ngd_enable(struct qcom_slim_ngd_ctrl *ctrl, bool enable)
 		complete(&ctrl->qmi.qmi_comp);
 		if (!pm_runtime_enabled(ctrl->ctrl.dev) ||
 			 !pm_runtime_suspended(ctrl->ctrl.dev))
-			qcom_slim_ngd_runtime_resume(ctrl->ctrl.dev);
+			ret = qcom_slim_ngd_runtime_resume(ctrl->ctrl.dev);
 		else
-			pm_runtime_resume(ctrl->ctrl.dev);
+			ret = pm_runtime_resume(ctrl->ctrl.dev);
+
+		if (ctrl->dynamic_msgq && ret < 0) {
+			dev_err(ctrl->dev, "NGD power-up failed: %d\n", ret);
+			qcom_slim_qmi_exit(ctrl);
+			return ret;
+		}
 
 		pm_runtime_mark_last_busy(ctrl->ctrl.dev);
 		pm_runtime_put(ctrl->ctrl.dev);
@@ -1466,10 +1619,14 @@ static int qcom_slim_ngd_enable(struct qcom_slim_ngd_ctrl *ctrl, bool enable)
 			return ret;
 		}
 
+		ctrl->controller_registered = true;
 		dev_info(ctrl->dev, "SLIM controller Registered\n");
 	} else {
 		qcom_slim_qmi_exit(ctrl);
-		slim_unregister_controller(&ctrl->ctrl);
+		if (ctrl->controller_registered) {
+			slim_unregister_controller(&ctrl->ctrl);
+			ctrl->controller_registered = false;
+		}
 	}
 
 	return 0;
@@ -1545,6 +1702,9 @@ static const struct of_device_id qcom_slim_ngd_dt_match[] = {
 		.data = &ngd_v1_5_offset_info,
 	},{
 		.compatible = "qcom,slim-ngd-v2.1.0",
+		.data = &ngd_v1_5_offset_info,
+	},{
+		.compatible = "qcom,sm8150-slim-ngd",
 		.data = &ngd_v1_5_offset_info,
 	},
 	{}
@@ -1754,6 +1914,8 @@ static int qcom_slim_ngd_ctrl_probe(struct platform_device *pdev)
 		return dev_err_probe(&pdev->dev, ret, "request IRQ failed\n");
 
 	ctrl->dev = dev;
+	ctrl->dynamic_msgq = of_device_is_compatible(dev->of_node,
+						    "qcom,sm8150-slim-ngd");
 	ctrl->framer.rootfreq = SLIM_ROOT_FREQ >> 3;
 	ctrl->framer.superfreq =
 		ctrl->framer.rootfreq / SLIM_CL_PER_SUPERFRAME_DIV8;

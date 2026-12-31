@@ -242,6 +242,36 @@ static int of_dma_match_channel(struct device_node *np, const char *name,
 }
 
 /**
+ * of_dma_request_slave_channel_by_spec - Request a channel by DMA specifier
+ * @dma_spec: DMA controller node and channel arguments
+ *
+ * Some consumers obtain a DMA request number from hardware instead of a
+ * fixed DT cell. Keep the provider's xlate callback and registration lock
+ * in that path too. The caller retains its reference to dma_spec->np.
+ *
+ * Return: an exclusive DMA channel or an ERR_PTR.
+ */
+struct dma_chan *of_dma_request_slave_channel_by_spec(struct of_phandle_args *dma_spec)
+{
+	struct of_dma *ofdma;
+	struct dma_chan *chan;
+
+	if (!dma_spec || !dma_spec->np)
+		return ERR_PTR(-EINVAL);
+
+	mutex_lock(&of_dma_lock);
+	ofdma = of_dma_find_controller(dma_spec);
+	if (ofdma)
+		chan = ofdma->of_dma_xlate(dma_spec, ofdma);
+	else
+		chan = ERR_PTR(-EPROBE_DEFER);
+	mutex_unlock(&of_dma_lock);
+
+	return chan ?: ERR_PTR(-ENODEV);
+}
+EXPORT_SYMBOL_GPL(of_dma_request_slave_channel_by_spec);
+
+/**
  * of_dma_request_slave_channel - Get the DMA slave channel
  * @np:		device node to get DMA request from
  * @name:	name of desired channel
