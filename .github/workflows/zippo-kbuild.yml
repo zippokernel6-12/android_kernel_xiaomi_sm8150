@@ -38,10 +38,11 @@ jobs:
         run: make O=out ARCH=arm64 LLVM=1 -j2 qcom/sm8150-lenovo-zippo.dtb
       - name: Build Goodix control, Netlink and RMI4 transport objects
         run: make O=out ARCH=arm64 LLVM=1 -j2 drivers/input/fingerprint/goodix_fp_platform.o net/netlink/af_netlink.o drivers/input/rmi4/rmi_i2c.o
-      - name: Build isolated Zippo audio transport through Kbuild
+      - name: Build isolated Zippo audio transport and QDSP6 through Kbuild
         run: |
           grep -Fx CONFIG_ZIPPO_AUDIO_TRANSPORT=y out/.config
           grep -Fx CONFIG_ZIPPO_AUDIO_SLIM_COMPAT=y out/.config
+          grep -Fx CONFIG_ZIPPO_AUDIO_QDSP6=y out/.config
           make O=out ARCH=arm64 LLVM=1 -j2 techpack/audio/
       - name: Build NGD and BAM DMA transport objects
         run: |

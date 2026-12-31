@@ -5,10 +5,44 @@
 
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include "q6_init.h"
+
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+/*
+ * The legacy init routines register misc devices and debug interfaces
+ * even if their platform devices never probe. On Zippo do not run
+ * them unless the board explicitly makes the APR/ION path available.
+ */
+static bool __init zippo_q6_available(void)
+{
+	struct device_node *apr, *child;
+
+	if (!of_machine_is_compatible("lenovo,zippo"))
+		return false;
+
+	for_each_compatible_node(apr, NULL, "qcom,msm-audio-apr") {
+		if (!of_device_is_available(apr))
+			continue;
+
+		for_each_available_child_of_node(apr, child) {
+			if (!of_device_is_compatible(child, "qcom,msm-audio-ion"))
+				continue;
+			of_node_put(child);
+			of_node_put(apr);
+			return true;
+		}
+	}
+	return false;
+}
+#endif
 
 static int __init audio_q6_init(void)
 {
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+	if (!zippo_q6_available())
+		return 0;
+#endif
 	adsp_err_init();
 	audio_cal_init();
 	rtac_init();

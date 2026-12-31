@@ -274,4 +274,14 @@ config ZIPPO_AUDIO_SLIM_COMPAT
 	  NGD controller. This does not select the codec or machine driver.
 	  Only explicitly described Tavil endpoints may bind on Zippo.
 
+config ZIPPO_AUDIO_QDSP6
+	bool "Legacy QDSP6 service interfaces for Lenovo Zippo"
+	depends on ZIPPO_AUDIO_TRANSPORT && DMABUF_ION_COMPAT=y
+	depends on ARM_SMMU=y && QCOM_SECURE_BUFFER=y
+	help
+	  Build the downstream QDSP6 service and calibration interfaces
+	  without the ASoC machine, PCM frontends or codec drivers.
+	  Initialization requires an available APR and audio ION child;
+	  the Zippo device tree keeps both disabled.
+
 endif #SND_SOC_QCOM

@@ -164,19 +164,26 @@ jobs:
         run: |
           set -o pipefail
           make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" Image 2>&1 | tee out/image-build.log
-      - name: Verify isolated audio transport objects
+      - name: Verify isolated audio transport and QDSP6 service objects
         shell: bash
         run: |
           set -euo pipefail
           grep -Fx CONFIG_ZIPPO_AUDIO_TRANSPORT=y out/.config
           grep -Fx CONFIG_ZIPPO_AUDIO_SLIM_COMPAT=y out/.config
-          for option in RAPHAEL_AUDIO_TECHPACK QCOM_APR MFD_WCD934X SND_SOC_WCD934X; do
+          grep -Fx CONFIG_ZIPPO_AUDIO_QDSP6=y out/.config
+          for option in RAPHAEL_AUDIO_TECHPACK QCOM_APR SND_SOC_QDSP6 MFD_WCD934X SND_SOC_WCD934X; do
             ! grep -Eq "^CONFIG_${option}=[ym]$" out/.config || exit 1
           done
           for obj in ipc/apr ipc/apr_v2 ipc/apr_tal_rpmsg dsp/audio_notifier dsp/audio_ssr dsp/adsp-loader; do
             test -s "out/techpack/audio/$obj.o"
           done
-          test ! -e out/techpack/audio/dsp/q6core.o
+          for obj in msm-audio-event-notify audio_calibration audio_cal_utils q6adm q6afe q6asm q6audio-v2 q6voice q6core q6common rtac q6lsm adsp_err msm_audio_ion q6_init; do
+            test -s "out/techpack/audio/dsp/$obj.o"
+          done
+          test ! -e out/techpack/audio/dsp/codecs/built-in.a
+          test ! -e out/techpack/audio/dsp/audio_slimslave.o
+          test ! -e out/techpack/audio/dsp/msm-dts-srs-tm-config.o
+          test ! -e out/techpack/audio/dsp/avtimer.o
           test ! -e out/techpack/audio/asoc/built-in.a
           test -s out/techpack/audio/soc/slim_compat_ds.o
           test -s out/techpack/audio/soc/slim_compat_up.o

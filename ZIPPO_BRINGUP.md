@@ -1078,3 +1078,51 @@ and original Raphael directory selection. YAML, Bash syntax and
 standalone legacy/mainline binding conditional checks passed.
 Full kernel and real DTB compilation remain CI-only; dt-schema
 and on-device testing are unavailable. No boot image.
+
+### Inactive QDSP6 service and calibration interfaces
+
+The pinned Lenovo kernel 5ec6f5cefe75eb3983a8413cb63a2718f64f4c20
+selects SND_SOC_MSM_QDSP6V2_INTF in sm8150auto.conf. Its
+msm-audio-lpass.dtsi places qcom,msm-audio-ion beneath the APR node,
+with qcom,smmu-enabled, version 2 and apps_smmu stream 0x1b21,
+mask 0. The target APR populates its children after ADSP readiness.
+Preserve that topology and the two-cell stream specifier; the
+target apps_smmu has #iommu-cells = 2. Both nodes remain disabled,
+as do the ADSP, NGD, codec and supply groups. This is not a
+verified runtime IOMMU attachment or firmware handshake.
+
+ZIPPO_AUDIO_QDSP6 builds the 15 existing legacy DSP service objects
+(ADM, AFE, ASM, voice, core, LSM, RTAC/calibration, event and memory
+helpers) through the independent Zippo config/header. It requires the
+existing ION compatibility layer, ARM SMMU and secure-buffer helper.
+No legacy DSP compressed-codec subdirectory, ASoC frontend or
+machine objects, WCD codec, optional timer, Dolby/DTS processing,
+PDR, amplifier or Raphael/Davi board flags are selected. The
+existing Raphael profile is untouched.
+
+The legacy Q6 init routine otherwise registers msm_audio_cal,
+msm_rtac and debug/uevent interfaces even with no working DSP.
+For this built-in Zippo profile, skip the entire Q6 initialization
+unless the machine is lenovo,zippo and an available APR node has
+an available audio ION child. This is an activation gate, not a
+runtime probe/SSR synchronization mechanism. Do not enable either
+node until the complete card and transport lifetimes are reviewed.
+For Zippo's ION probe, reject non-SMMU/identity domains and require
+a 32-bit DMA mask, since the legacy wire address places SID bits
+above the 32-bit IOVA. Reject missing/invalid two-cell SID metadata
+rather than defaulting to zero, and balance the parsed OF reference.
+The existing ION buffer mapping, SG contiguity, mmap/cache handling,
+failed Q6 init unwind and ADSP restart lifetimes still require
+review before any hardware activation. No DMA mapping is made by
+this inactive configuration.
+
+Local checks evaluated the Q6 make selection (exactly 15 service
+objects, no PCM/card/codecs), old transport-only and Raphael
+profiles, and all 128 availability/compatible permutations in a
+host C mock of the Zippo init gate with balanced OF references.
+All workflow YAML and Bash blocks parsed. CI compiles all 15
+objects via Kbuild and full Image and checks the disabled ION
+child and exact SMMU reference in the actual DTB. Full kernel and
+DTB compile/link are CI-only; no hardware testing or flash image.
+Official device/common and Android fork heads are unchanged
+(e641870/ad80a6f, a9d0a04/55dd233); no Android/vendor changes.

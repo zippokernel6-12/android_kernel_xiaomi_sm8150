@@ -12,6 +12,7 @@
 #include <linux/mutex.h>
 #include <linux/list.h>
 #include <linux/dma-mapping.h>
+#include <linux/iommu.h>
 #include <linux/dma-buf.h>
 #include <linux/platform_device.h>
 #include <linux/of_device.h>
@@ -835,6 +836,20 @@ static int msm_audio_ion_probe(struct platform_device *pdev)
 	}
 	smmu_enabled = of_property_read_bool(dev->of_node,
 					     msm_audio_ion_dt);
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+	/* The ADSP address encodes a SID above a 32-bit IOVA. */
+	if (!smmu_enabled)
+		return -EINVAL;
+	{
+		struct iommu_domain *domain = iommu_get_domain_for_dev(dev);
+
+		if (!domain || !iommu_is_dma_domain(domain))
+			return -ENODEV;
+		rc = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+		if (rc)
+			return rc;
+	}
+#endif
 	msm_audio_ion_data.smmu_enabled = smmu_enabled;
 
 	if (!smmu_enabled) {
@@ -876,11 +891,26 @@ static int msm_audio_ion_probe(struct platform_device *pdev)
 
 	rc = of_parse_phandle_with_args(dev->of_node, "iommus",
 					"#iommu-cells", 0, &iommuspec);
-	if (rc)
+	if (rc) {
 		dev_err(dev, "%s: could not get smmu SID, ret = %d\n",
 			__func__, rc);
-	else
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+		return rc;
+#endif
+	} else {
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+		if (iommuspec.args_count != 2 || iommuspec.args[1]) {
+			of_node_put(iommuspec.np);
+			return -EINVAL;
+		}
+#endif
 		smmu_sid = (iommuspec.args[0] & smmu_sid_mask);
+		of_node_put(iommuspec.np);
+	}
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+	if (!smmu_sid || smmu_sid > U32_MAX)
+		return -EINVAL;
+#endif
 
 	msm_audio_ion_data.smmu_sid_bits =
 		smmu_sid << MSM_AUDIO_SMMU_SID_OFFSET;

@@ -210,6 +210,13 @@ jobs:
           done
           test "$(fdtget -t s "$dtb" /soc/audio-apr compatible)" = qcom,msm-audio-apr
           test "$(fdtget -t s "$dtb" /soc/audio-apr qcom,subsys-name)" = apr_adsp
+          ion=/soc/audio-apr/audio-ion
+          test "$(fdtget -t s "$dtb" "$ion" status)" = disabled
+          test "$(fdtget -t s "$dtb" "$ion" compatible)" = qcom,msm-audio-ion
+          test "$(fdtget -t u "$dtb" "$ion" qcom,smmu-version)" = 2
+          fdtget "$dtb" "$ion" qcom,smmu-enabled >/dev/null
+          smmu=$(fdtget -t x "$dtb" /soc/iommu@15000000 phandle)
+          test "$(fdtget -t x "$dtb" "$ion" iommus)" = "$smmu 1b21 0"
           test "$(fdtget -t s "$dtb" /soc/adsp-loader compatible)" = qcom,adsp-loader
           test "$(fdtget -t u "$dtb" /soc/adsp-loader qcom,adsp-state)" = 0
       - name: Verify inactive audio NGD and remotely controlled BAM
