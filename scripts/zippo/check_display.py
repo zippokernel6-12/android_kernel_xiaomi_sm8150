@@ -82,6 +82,8 @@ def check_backlight(dtb):
             raise ValueError(f"{variant}: wrong HBM DBV restore flag")
         if "lenovo,zippo-fod-normal-mode-only" not in props:
             raise ValueError(f"{variant}: FOD must remain normal-mode only")
+        if "lenovo,zippo-fod-require-request" not in props:
+            raise ValueError(f"{variant}: FOD must require a HAL request")
         print(f"{variant}: verified brightness, dimensions and FOD LUT")
 
 

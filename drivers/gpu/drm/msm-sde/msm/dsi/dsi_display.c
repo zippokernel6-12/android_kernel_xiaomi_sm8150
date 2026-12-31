@@ -6605,7 +6605,7 @@ static int dsi_display_get_display_node_count(struct dsi_display *display)
  * Xiaomi FOD (in-display fingerprint) interface, as on msm-5.4 raphael:
  * fod_ui (0444) reports whether the pressed FOD layer is on screen (the
  * crtc's FOD dim layer is active) and is sysfs_notify'd on changes;
- * fod_hbm (0220) sends the panel's HBM-FOD on/off command sets.
+ * fod_hbm (0220) sends HBM-FOD sets, or stages a request on Lenovo Zippo.
  */
 static struct dsi_display *dsi_primary_display;
 
@@ -6631,6 +6631,27 @@ static ssize_t fod_ui_show(struct device *dev, struct device_attribute *attr,
 	return sysfs_emit(buf, "%d\n", atomic_read(&display->fod_ui));
 }
 
+/*
+ * Lenovo's hbm write is a dim-layer request, not a DSI transfer.  Staging
+ * either value is legal before panel enable; the commit path owns HBM.
+ */
+static ssize_t dsi_display_fod_request_store(struct dsi_panel *panel,
+					      const char *buf, size_t count)
+{
+	bool val;
+	int rc;
+
+	rc = kstrtobool(buf, &val);
+	if (rc)
+		return rc;
+
+	dsi_panel_acquire_panel_lock(panel);
+	panel->fod_hbm_requested = val;
+	dsi_panel_release_panel_lock(panel);
+
+	return count;
+}
+
 static ssize_t fod_hbm_store(struct device *dev, struct device_attribute *attr,
 			     const char *buf, size_t count)
 {
@@ -6642,6 +6663,10 @@ static ssize_t fod_hbm_store(struct device *dev, struct device_attribute *attr,
 	if (!display || !display->panel)
 		return -EINVAL;
 	panel = display->panel;
+
+	/* Do not bypass the commit/request handshake on Zippo. */
+	if (panel->bl_config.fod_hbm_requires_request)
+		return dsi_display_fod_request_store(panel, buf, count);
 
 	rc = kstrtouint(buf, 10, &val);
 	if (rc)
@@ -6671,14 +6696,15 @@ static ssize_t fod_hbm_store(struct device *dev, struct device_attribute *attr,
 unlock:
 	dsi_panel_release_panel_lock(panel);
 
-	return rc ? rc : count;
+	return rc ? rc : (ssize_t)count;
 }
 
 /*
- * hbm (0644): user high brightness mode for sunlight readability (LiveDisplay
- * ISunlightEnhancement); reads back 0 once the panel turned off or dozed.
+ * sunlight_hbm: user high brightness mode for sunlight readability
+ * (LiveDisplay); reads back 0 once the panel turned off or dozed.
+ * On other panels the existing hbm attribute remains this same interface.
  */
-static ssize_t hbm_show(struct device *dev, struct device_attribute *attr,
+static ssize_t sunlight_hbm_show(struct device *dev, struct device_attribute *attr,
 			char *buf)
 {
 	struct dsi_display *display = dev_get_drvdata(dev);
@@ -6689,7 +6715,7 @@ static ssize_t hbm_show(struct device *dev, struct device_attribute *attr,
 	return sysfs_emit(buf, "%d\n", display->panel->hbm_user);
 }
 
-static ssize_t hbm_store(struct device *dev, struct device_attribute *attr,
+static ssize_t sunlight_hbm_store(struct device *dev, struct device_attribute *attr,
 			 const char *buf, size_t count)
 {
 	struct dsi_display *display = dev_get_drvdata(dev);
@@ -6735,7 +6761,46 @@ static ssize_t hbm_store(struct device *dev, struct device_attribute *attr,
 unlock:
 	dsi_panel_release_panel_lock(panel);
 
-	return rc ? rc : count;
+	return rc ? rc : (ssize_t)count;
+}
+
+/*
+ * The legacy Lenovo HAL uses hbm for the *request* and polls fod_ui for
+ * completion.  Keep the original sunlight behavior on non-Zippo panels.
+ */
+static ssize_t hbm_show(struct device *dev, struct device_attribute *attr,
+			char *buf)
+{
+	struct dsi_display *display = dev_get_drvdata(dev);
+	struct dsi_panel *panel;
+	bool requested;
+
+	if (!display || !display->panel)
+		return -EINVAL;
+	panel = display->panel;
+
+	if (!panel->bl_config.fod_hbm_requires_request)
+		return sunlight_hbm_show(dev, attr, buf);
+
+	dsi_panel_acquire_panel_lock(panel);
+	requested = panel->fod_hbm_requested;
+	dsi_panel_release_panel_lock(panel);
+
+	return sysfs_emit(buf, "%d\n", requested);
+}
+
+static ssize_t hbm_store(struct device *dev, struct device_attribute *attr,
+			 const char *buf, size_t count)
+{
+	struct dsi_display *display = dev_get_drvdata(dev);
+
+	if (!display || !display->panel)
+		return -EINVAL;
+
+	if (display->panel->bl_config.fod_hbm_requires_request)
+		return dsi_display_fod_request_store(display->panel, buf, count);
+
+	return sunlight_hbm_store(dev, attr, buf, count);
 }
 
 /*
@@ -6821,6 +6886,7 @@ static ssize_t doze_mode_show(struct device *dev, struct device_attribute *attr,
 static DEVICE_ATTR(fod_ui, 0444, fod_ui_show, NULL);
 static DEVICE_ATTR(fod_hbm, 0220, NULL, fod_hbm_store);
 static DEVICE_ATTR_RW(hbm);
+static DEVICE_ATTR_RW(sunlight_hbm);
 static DEVICE_ATTR_RW(dc_dimming);
 /* dc: the name the LiveDisplay sysfs HAL opens for its anti-flicker switch */
 static struct device_attribute dev_attr_dc =
@@ -6831,14 +6897,29 @@ static struct attribute *dsi_display_fod_attrs[] = {
 	&dev_attr_fod_ui.attr,
 	&dev_attr_fod_hbm.attr,
 	&dev_attr_hbm.attr,
+	&dev_attr_sunlight_hbm.attr,
 	&dev_attr_dc_dimming.attr,
 	&dev_attr_dc.attr,
 	&dev_attr_doze_mode.attr,
 	NULL,
 };
 
+static umode_t dsi_display_fod_attr_visible(struct kobject *kobj,
+					     struct attribute *attr, int n)
+{
+	struct dsi_display *display = dev_get_drvdata(kobj_to_dev(kobj));
+
+	if (attr == &dev_attr_sunlight_hbm.attr &&
+	    (!display || !display->panel ||
+	     !display->panel->bl_config.fod_hbm_requires_request))
+		return 0;
+
+	return attr->mode;
+}
+
 static const struct attribute_group dsi_display_fod_attr_group = {
 	.attrs = dsi_display_fod_attrs,
+	.is_visible = dsi_display_fod_attr_visible,
 };
 
 static int dsi_display_bind(struct device *dev,

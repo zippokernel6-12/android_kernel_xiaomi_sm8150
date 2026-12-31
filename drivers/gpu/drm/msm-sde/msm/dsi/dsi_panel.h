@@ -163,6 +163,7 @@ struct dsi_backlight_config {
 	bool bl_inverted_dbv;
 	bool nt37700_hbm_restore_dbv;
 	bool fod_normal_mode_only;
+	bool fod_hbm_requires_request;
 	/* digital dimming backlight LUT */
 	struct drm_msm_dimming_bl_lut *dimming_bl_lut;
 	u32 dimming_min_bl;
@@ -400,6 +401,8 @@ struct dsi_panel {
 	bool hbm_user;
 	bool hbm_auto;
 	/* HBM-FOD owns the panel's HBM bit: hold back user/auto HBM */
+	/* Legacy Lenovo dim-layer request, independent of sunlight HBM. */
+	bool fod_hbm_requested;
 	bool fod_hbm_active;
 	bool fod_hbm_retry;
 	bool doze_enabled;

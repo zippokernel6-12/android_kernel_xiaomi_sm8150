@@ -1035,6 +1035,11 @@ int dsi_panel_set_fod_hbm(struct dsi_panel *panel, bool status)
 	if (!panel || !panel->cur_mode || !panel->cur_mode->priv_info)
 		return -EINVAL;
 
+	/* Only a requested FOD dim layer may activate Zippo FOD HBM. */
+	if (status && panel->bl_config.fod_hbm_requires_request &&
+	    !panel->fod_hbm_requested)
+		return -EAGAIN;
+
 	/* Zippo AOD sequencing has not been established. */
 	if (panel->bl_config.fod_normal_mode_only &&
 	    (panel->doze_enabled || panel->power_mode == SDE_MODE_DPMS_LP1 ||
@@ -3942,6 +3947,8 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 		"lenovo,nt37700-hbm-restore-dbv");
 	panel->bl_config.fod_normal_mode_only = utils->read_bool(utils->data,
 		"lenovo,zippo-fod-normal-mode-only");
+	panel->bl_config.fod_hbm_requires_request = utils->read_bool(utils->data,
+		"lenovo,zippo-fod-require-request");
 	/* Initial saved DBV in the Lenovo HBM helper, until a real update. */
 	if (panel->bl_config.nt37700_hbm_restore_dbv)
 		panel->dc_bl = 0xff;
@@ -8014,6 +8021,7 @@ int dsi_panel_disable(struct dsi_panel *panel)
 	panel->hbm_enabled = false;
 	panel->hbm_user = false;
 	panel->hbm_auto = false;
+	panel->fod_hbm_requested = false;
 	panel->fod_hbm_active = false;
 	panel->fod_hbm_retry = false;
 	panel->doze_enabled = false;

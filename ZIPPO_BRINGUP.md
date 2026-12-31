@@ -683,3 +683,39 @@ request/commit timing, ABI and notification have been validated.
 The two target Android branches and the previous read-only Raphael
 interface comparison remain unchanged. No fingerprint vendor binary,
 TEE interface, panel selection or runtime display function was tested.
+
+### Inactive Lenovo FOD request/commit handshake
+
+The pinned Lenovo common fingerprint service writes 1/0 to the display
+hbm attribute from onFingerDown/onFingerUp and polls fod_ui before
+calling the Goodix extension. The legacy dsi-staging dsi_display.c
+hbm store only records is_dimlayer_hbm_enabled; the legacy SDE CRTC
+and connector consume that request in the dim-layer/commit path.
+Do not treat this write as a direct sunlight-HBM or FOD command.
+
+Opt in only the two disabled Zippo panel profiles with
+lenovo,zippo-fod-require-request. Their hbm attribute now reads/writes
+the per-panel request (including staging before panel enable), and
+the write-only fod_hbm attribute also stages rather than bypasses it.
+Expose sunlight_hbm separately on the opt-in display; leave hbm and
+fod_hbm behavior unchanged on other panels. Existing attribute modes
+are not widened. The CRTC needs both a pressed FOD plane and the
+request to construct the dim layer. The connector rechecks the
+request under the panel lock before sending FOD HBM, so release
+between atomic check and kickoff withdraws illumination. The panel
+setter also rejects unrequested activation. Clear the request on
+panel disable; fod_ui remains the successful-transition notification.
+No forced atomic commits or asynchronous DSI transfers are added.
+A request which arrives after atomic check or a release while no
+commit occurs needs the next commit (or panel off), as in the
+legacy choreography; exact Android timing remains untested.
+
+The legacy hbm leaf semantics are now staged, but there is still no
+verified runtime sysfs device path. The current primary display node
+is disabled and unbound. Do not equate this with a working Goodix HAL
+or a port of LiveDisplay panel0-hbm/brightness. DAC/SELinux access,
+commit ordering, the visible dim layer and Goodix NIT notification
+latency require device and full Android validation. No Android path,
+HAL, permission, default panel or power-provider changes are made.
+Both target Android branches and the previous read-only Raphael
+interface comparison remain unchanged.

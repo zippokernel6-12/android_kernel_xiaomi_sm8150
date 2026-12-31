@@ -1650,6 +1650,10 @@ static void sde_connector_update_fod_hbm(struct drm_connector *connector)
 	if (!display->panel->panel_initialized)
 		goto unlock;
 
+	/* Recheck the request: it can change after the CRTC atomic check. */
+	if (display->panel->bl_config.fod_hbm_requires_request)
+		status = status && display->panel->fod_hbm_requested;
+
 	/* Cache only successful per-display transitions; retry on failure. */
 	if (!display->panel->fod_hbm_retry &&
 	    atomic_read(&display->fod_ui) == status &&

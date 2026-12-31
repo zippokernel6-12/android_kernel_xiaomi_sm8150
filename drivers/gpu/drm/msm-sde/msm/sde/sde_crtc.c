@@ -7867,6 +7867,11 @@ static struct sde_hw_dim_layer *sde_crtc_setup_fod_dim_layer(
 	}
 
 	dsi_panel_acquire_panel_lock(display->panel);
+	if (display->panel->bl_config.fod_hbm_requires_request &&
+	    !display->panel->fod_hbm_requested) {
+		dsi_panel_release_panel_lock(display->panel);
+		return NULL;
+	}
 	alpha = dsi_panel_get_fod_dim_alpha(display->panel);
 	dsi_panel_release_panel_lock(display->panel);
 
