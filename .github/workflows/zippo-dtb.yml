@@ -149,7 +149,7 @@ jobs:
               nt37700) test "${values[*]}" = "1080 2340 60 1094000000 100 100 10 8 4 4" ;;
             esac
           done
-      - name: Verify disabled FT3518 touch resources
+      - name: Verify both disabled touch candidates
         shell: bash
         run: |
           set -euo pipefail
@@ -157,9 +157,10 @@ jobs:
           wrapper=/soc/geniqup@cc0000
           bus="$wrapper/i2c@c80000"
           touch="$bus/touchscreen@38"
+          dsx="$bus/touchscreen@20"
           a=/soc/rsc@18200000/regulators-zippo-a
           c=/soc/rsc@18200000/regulators-zippo-c
-          for node in "$wrapper" "$bus" "$touch" "$a" "$c" /soc/dma-controller@c00000; do
+          for node in "$wrapper" "$bus" "$touch" "$dsx" "$a" "$c" /soc/dma-controller@c00000; do
             test "$(fdtget -t s "$dtb" "$node" status)" = disabled
           done
           test "$(fdtget -t s "$dtb" "$touch" compatible)" = focaltech,ft3518
@@ -175,6 +176,21 @@ jobs:
           test "$(value "$touch" iovcc-supply)" = "$(value "$a/ldo14" phandle)"
           test "$(value "$touch" touchscreen-size-x)" = 1081
           test "$(value "$touch" touchscreen-size-y)" = 2341
+          test "$(fdtget -t s "$dtb" "$dsx" compatible)" = lenovo,zippo-rmi4-i2c
+          test "$(value "$dsx" reg)" = 32
+          test "$(value "$dsx" interrupt-parent)" = "$tlmm"
+          test "$(value "$dsx" interrupts)" = "122 8"
+          test "$(value "$dsx" reset-gpios)" = "$tlmm 54 1"
+          test "$(value "$dsx" pinctrl-0)" = "$(value "$tlmm_path/zippo-touch-default-state" phandle)"
+          test "$(value "$dsx" vdd-supply)" = "$(value "$c/ldo9" phandle)"
+          test "$(value "$dsx" vio-supply)" = "$(value "$a/ldo14" phandle)"
+          test "$(value "$dsx" syna,startup-delay-ms)" = 200
+          test "$(value "$dsx" syna,reset-delay-ms)" = 200
+          for fn in 11 12; do
+            test "$(value "$dsx/rmi4-f$fn@$fn" reg)" = "$((16#$fn))"
+            test "$(value "$dsx/rmi4-f$fn@$fn" syna,sensor-type)" = 1
+          done
+          if fdtget "$dtb" "$dsx" wakeup-source >/dev/null 2>&1; then exit 1; fi
           test "$(value "$c/ldo9" regulator-min-microvolt)" = 2704000
           test "$(value "$c/ldo9" regulator-max-microvolt)" = 2960000
           test "$(value "$a/ldo14" regulator-min-microvolt)" = 1800000

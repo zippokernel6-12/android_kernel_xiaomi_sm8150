@@ -518,9 +518,9 @@ with the display. Retain the disabled RPMh groups; do not copy the
 legacy L14A proxy vote or assume panel/touch sequencing. The coordinate
 sizes encode the inclusive 1080/2340 downstream maxima, not a measured
 sensor coordinate range. Both the bus and controller remain disabled,
-as do the QUP wrapper, GPI DMA and all display nodes. Do not add a DSX
-client until selection, IRQ handling, and RMI4 reset support are resolved
-(the inspected 6.12 rmi_i2c.c does not use reset-gpios).
+as do the QUP wrapper, GPI DMA and all display nodes. Do not enable a DSX
+client until selection, IRQ handling and the RMI4 port are validated.
+The inactive candidate and scoped reset support are described below.
 
 Android: the pinned common init/init.lenovo.rc, sepolicy/vendor/
 genfs_contexts and common.mk expect legacy touch gesture sysfs and
@@ -819,3 +819,62 @@ L17A and regulator group remain disabled. Image CI compiles and
 executes a host fixed-width ABI assertion test, checks NET/COMPAT and
 the built-in driver, and rebuilds the kernel. Kbuild CI also compiles
 the companion and Netlink objects directly. No flashable boot image.
+
+### Inactive Synaptics DSX/RMI4 board integration
+
+The current official Lenovo kernel lineage-24.0 is still
+5ec6f5cefe75eb3983a8413cb63a2718f64f4c20. Zippo's direct overlay
+lenovo-sm8150-overlay/zippo/lenovo-zippo.dtsi declares DSX at SE17
+I2C address 0x20 alongside FT3518 at 0x38. DSX's active-low attention
+interrupt is encoded as 0x2008; the legacy synaptics_dsx_i2c.c actually
+reads these flags from synaptics,irq-gpio and the core passes them to
+request_threaded_irq. The old simple GPIO translation returns the
+raw second cell; the old interrupt.h defines 0x8 as IRQF_TRIGGER_LOW
+and 0x2000 as IRQF_ONESHOT. The separate synaptics,irq-flags = 2
+property is not read by this parser. Use IRQ_TYPE_LEVEL_LOW, leaving
+IRQF_ONESHOT to the RMI4 core. Electrical behavior still needs checking.
+
+DSX maps bus vdd to L14A and analog avdd to L9C, the same supply
+pair as the inactive FT3518 candidate but with a different enable
+sequence. The old get_reg() voltage and load requests are compiled
+out. enable_reg() enables the bus first, then analog, then waits
+200 ms. set_gpio() pulses reset low for 20 ms and waits 200 ms
+after release. The generic 6.12 regulator_bulk_enable() enables
+rails asynchronously and rmi_i2c.c does not drive reset-gpios.
+Scope a sequential two-supply enable and physical reset path to the
+new Lenovo Zippo compatible. Require real supplies and active-low
+reset, perform no voltage/load overrides, and unwind independent
+votes in reverse order after unregistering the RMI transport. Assert
+reset on teardown; this is a conservative adaptation, not a measured
+off sequence. Preserve the existing RMI software reset and 200 ms
+delay. Other RMI I2C clients retain their original code path.
+
+The pinned DSX core compiles out the normal suspend power-off and
+resume power-on/reset blocks. For the Zippo compatible, keep its
+regulator votes during both system and runtime suspend and ask the
+RMI core to sleep/wake functions without IRQ wake. On failed suspend,
+attempt to restore the core/IRQ state and report the failure. No
+hardware gesture or firmware update support is added. Pin sleep
+mux and RMI configuration retention have not been tested.
+
+The disabled board candidate uses the same source-described active pin state
+as FT3518 (sm8150-pinctrl.dtsi ts_active), with F11 and F12 sensor-type
+overrides for direct touchscreen input. Only whichever RMI function
+is enumerated by the actual chip will be used. Both I2C candidates,
+the SE17 bus, wrapper, GPI DMA and provider groups stay disabled.
+Never enable both clients: they share reset and IRQ. DTB CI checks
+both candidates, rail identities, IRQ, delay values and no wakeup
+property; Kbuild compiles the transport and Image checks its config.
+
+Official LineageOS device heads remain e641870ae711cc18 and
+ad80a6f5272d843c; target Android heads remain a9d0a04 and 55dd233.
+Common init/init.lenovo.rc and sepolicy/vendor/genfs_contexts still
+use /devices/virtual/touch/tp_dev gesture attributes, not the RMI
+input device. A normal multitouch input port does not implement these
+attributes, secure touch or firmware/diagnostic tooling. No Android
+path or policy changes are justified until the actual interfaces
+are available. The previously compared Raphael display HAL remains
+at 0a3987cd7ed6173a; no new interface diff relevant to this package.
+Panel pairing, fitted controller, rail input topology, interrupt
+polarity, firmware identification, gesture and suspend behavior
+remain unverified. No board activation or boot image.

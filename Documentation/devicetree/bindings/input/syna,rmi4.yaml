@@ -20,6 +20,7 @@ properties:
   compatible:
     enum:
       - syna,rmi4-i2c
+      - lenovo,zippo-rmi4-i2c
       - syna,rmi4-spi
 
   reg:
@@ -189,7 +190,9 @@ allOf:
       properties:
         compatible:
           contains:
-            const: syna,rmi4-i2c
+            enum:
+              - syna,rmi4-i2c
+              - lenovo,zippo-rmi4-i2c
     then:
       properties:
         spi-rx-delay-us: false
@@ -198,6 +201,24 @@ allOf:
       properties:
         syna,reset-delay-ms: false
         syna,startup-delay-ms: false
+
+  - if:
+      properties:
+        compatible:
+          const: lenovo,zippo-rmi4-i2c
+    then:
+      required:
+        - interrupts
+        - reset-gpios
+        - vdd-supply
+        - vio-supply
+        - syna,startup-delay-ms
+        - syna,reset-delay-ms
+      properties:
+        syna,startup-delay-ms:
+          const: 200
+        syna,reset-delay-ms:
+          const: 200
 
 examples:
   - |

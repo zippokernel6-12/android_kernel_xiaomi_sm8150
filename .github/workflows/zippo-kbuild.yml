@@ -7,6 +7,7 @@ on:
       - 'arch/arm64/boot/dts/**'
       - '.github/workflows/zippo-kbuild.yml'
       - 'drivers/input/fingerprint/**'
+      - 'drivers/input/rmi4/rmi_i2c.c'
       - 'include/linux/netlink.h'
       - 'include/uapi/linux/goodix_fp.h'
       - 'net/netlink/**'
@@ -26,8 +27,8 @@ jobs:
         run: make O=out ARCH=arm64 LLVM=1 zippo_android_defconfig
       - name: Build Zippo DTB through Kbuild
         run: make O=out ARCH=arm64 LLVM=1 -j2 qcom/sm8150-lenovo-zippo.dtb
-      - name: Build Goodix control and Netlink objects through Kbuild
-        run: make O=out ARCH=arm64 LLVM=1 -j2 drivers/input/fingerprint/goodix_fp_platform.o net/netlink/af_netlink.o
+      - name: Build Goodix control, Netlink and RMI4 transport objects
+        run: make O=out ARCH=arm64 LLVM=1 -j2 drivers/input/fingerprint/goodix_fp_platform.o net/netlink/af_netlink.o drivers/input/rmi4/rmi_i2c.o
       - name: Preserve diagnostics
         if: always()
         uses: actions/upload-artifact@v4

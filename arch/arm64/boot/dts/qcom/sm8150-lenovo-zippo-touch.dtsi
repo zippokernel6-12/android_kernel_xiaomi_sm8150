@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* FT3518 candidate from the Lenovo Zippo overlay; do not activate. */
+/* Mutually exclusive touch candidates from the Lenovo Zippo overlay. */
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 
@@ -15,7 +15,34 @@
 &i2c17 {
 	status = "disabled";
 
-	/* Do not add a competing DSX client on the same reset and IRQ. */
+	/* Select at most one client after identifying the fitted panel/sensor. */
+	touchscreen@20 {
+		compatible = "lenovo,zippo-rmi4-i2c";
+		reg = <0x20>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <122 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 54 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&zippo_touch_default>;
+		vdd-supply = <&zippo_l9c>;
+		vio-supply = <&zippo_l14a>;
+		syna,startup-delay-ms = <200>;
+		syna,reset-delay-ms = <200>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "disabled";
+
+		rmi4-f11@11 {
+			reg = <0x11>;
+			syna,sensor-type = <1>;
+		};
+
+		rmi4-f12@12 {
+			reg = <0x12>;
+			syna,sensor-type = <1>;
+		};
+	};
+
 	touchscreen@38 {
 		compatible = "focaltech,ft3518";
 		reg = <0x38>;

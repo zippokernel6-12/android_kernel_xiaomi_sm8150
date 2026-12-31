@@ -8,6 +8,7 @@
 #include <linux/rmi.h>
 #include <linux/of.h>
 #include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/regulator/consumer.h>
 #include "rmi_driver.h"
 
@@ -27,6 +28,7 @@
  *
  * @supplies: Array of voltage regulators
  * @startup_delay: Milliseconds to pause after powering up the regulators
+ * @zippo: Use the Lenovo DSX power/reset sequence and retain power in suspend
  */
 struct rmi_i2c_xport {
 	struct rmi_transport_dev xport;
@@ -40,6 +42,7 @@ struct rmi_i2c_xport {
 
 	struct regulator_bulk_data supplies[2];
 	u32 startup_delay;
+	bool zippo;
 };
 
 #define RMI_PAGE_SELECT_REGISTER 0xff
@@ -178,6 +181,7 @@ static const struct rmi_transport_ops rmi_i2c_ops = {
 #ifdef CONFIG_OF
 static const struct of_device_id rmi_i2c_of_match[] = {
 	{ .compatible = "syna,rmi4-i2c" },
+	{ .compatible = "lenovo,zippo-rmi4-i2c" },
 	{},
 };
 MODULE_DEVICE_TABLE(of, rmi_i2c_of_match);
@@ -196,6 +200,123 @@ static void rmi_i2c_unregister_transport(void *data)
 	struct rmi_i2c_xport *rmi_i2c = data;
 
 	rmi_unregister_transport_device(&rmi_i2c->xport);
+}
+
+static void rmi_i2c_zippo_disable_supply(void *data)
+{
+	struct regulator *supply = data;
+
+	regulator_disable(supply);
+}
+
+static void rmi_i2c_zippo_assert_reset(void *data)
+{
+	struct gpio_desc *reset = data;
+
+	gpiod_set_value_cansleep(reset, 1);
+}
+
+/*
+ * The Lenovo DSX driver enables VIO before AVDD. regulator_bulk_enable()
+ * can enable rails concurrently, so use ordered, independently managed
+ * votes. Both actual suppliers and the reset GPIO must be present.
+ */
+static int rmi_i2c_zippo_power_on(struct device *dev,
+				 struct rmi_i2c_xport *rmi_i2c)
+{
+	struct regulator *vio, *vdd;
+	struct gpio_desc *reset;
+	u32 reset_delay;
+	int error;
+
+	error = of_property_read_u32(dev->of_node, "syna,startup-delay-ms",
+				     &rmi_i2c->startup_delay);
+	if (error)
+		return error;
+
+	error = of_property_read_u32(dev->of_node, "syna,reset-delay-ms",
+				     &reset_delay);
+	if (error)
+		return error;
+
+	if (!rmi_i2c->startup_delay || !reset_delay)
+		return -EINVAL;
+
+	vio = devm_regulator_get_optional(dev, "vio");
+	if (IS_ERR(vio))
+		return PTR_ERR(vio);
+
+	vdd = devm_regulator_get_optional(dev, "vdd");
+	if (IS_ERR(vdd))
+		return PTR_ERR(vdd);
+
+	reset = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
+	if (IS_ERR(reset))
+		return PTR_ERR(reset);
+
+	if (!gpiod_is_active_low(reset))
+		return -EINVAL;
+
+	error = regulator_enable(vio);
+	if (error)
+		return error;
+
+	error = devm_add_action_or_reset(dev, rmi_i2c_zippo_disable_supply, vio);
+	if (error)
+		return error;
+
+	error = regulator_enable(vdd);
+	if (error)
+		return error;
+
+	error = devm_add_action_or_reset(dev, rmi_i2c_zippo_disable_supply, vdd);
+	if (error)
+		return error;
+
+	msleep(rmi_i2c->startup_delay);
+
+	error = gpiod_direction_output(reset, 1);
+	if (error)
+		return error;
+
+	error = devm_add_action_or_reset(dev, rmi_i2c_zippo_assert_reset, reset);
+	if (error)
+		return error;
+
+	msleep(20);
+	gpiod_set_value_cansleep(reset, 0);
+	msleep(reset_delay);
+
+	return 0;
+}
+
+static int rmi_i2c_power_on(struct device *dev, struct rmi_i2c_xport *rmi_i2c)
+{
+	int error;
+
+	rmi_i2c->supplies[0].supply = "vdd";
+	rmi_i2c->supplies[1].supply = "vio";
+	error = devm_regulator_bulk_get(dev, ARRAY_SIZE(rmi_i2c->supplies),
+					rmi_i2c->supplies);
+	if (error < 0)
+		return error;
+
+	error = regulator_bulk_enable(ARRAY_SIZE(rmi_i2c->supplies),
+				       rmi_i2c->supplies);
+	if (error < 0)
+		return error;
+
+	error = devm_add_action_or_reset(dev, rmi_i2c_regulator_bulk_disable,
+					 rmi_i2c);
+	if (error)
+		return error;
+
+	of_property_read_u32(dev->of_node, "syna,startup-delay-ms",
+			     &rmi_i2c->startup_delay);
+
+	msleep(rmi_i2c->startup_delay);
+
+	return 0;
 }
 
 static int rmi_i2c_probe(struct i2c_client *client)
@@ -227,29 +348,22 @@ static int rmi_i2c_probe(struct i2c_client *client)
 		return -ENODEV;
 	}
 
-	rmi_i2c->supplies[0].supply = "vdd";
-	rmi_i2c->supplies[1].supply = "vio";
-	error = devm_regulator_bulk_get(&client->dev,
-					 ARRAY_SIZE(rmi_i2c->supplies),
-					 rmi_i2c->supplies);
-	if (error < 0)
-		return error;
+	rmi_i2c->zippo = of_device_is_compatible(client->dev.of_node,
+						 "lenovo,zippo-rmi4-i2c");
 
-	error = regulator_bulk_enable(ARRAY_SIZE(rmi_i2c->supplies),
-				       rmi_i2c->supplies);
-	if (error < 0)
-		return error;
+	if (rmi_i2c->zippo) {
+		if (client->irq <= 0)
+			return -EINVAL;
 
-	error = devm_add_action_or_reset(&client->dev,
-					  rmi_i2c_regulator_bulk_disable,
-					  rmi_i2c);
-	if (error)
-		return error;
-
-	of_property_read_u32(client->dev.of_node, "syna,startup-delay-ms",
-			     &rmi_i2c->startup_delay);
-
-	msleep(rmi_i2c->startup_delay);
+		error = rmi_i2c_zippo_power_on(&client->dev, rmi_i2c);
+		if (error)
+			return dev_err_probe(&client->dev, error,
+					     "failed to power Zippo RMI4 sensor\n");
+	} else {
+		error = rmi_i2c_power_on(&client->dev, rmi_i2c);
+		if (error)
+			return error;
+	}
 
 	rmi_i2c->client = client;
 	mutex_init(&rmi_i2c->page_mutex);
@@ -287,11 +401,35 @@ static int rmi_i2c_probe(struct i2c_client *client)
 	return 0;
 }
 
+/*
+ * Lenovo's ordinary DSX suspend path leaves both regulator votes held;
+ * its power-off block is compiled out. Keep them held here too. Do not
+ * advertise wake gestures or toggle the reset line while sleeping.
+ */
+static int rmi_i2c_zippo_suspend(struct rmi_i2c_xport *rmi_i2c)
+{
+	int ret, error;
+
+	ret = rmi_driver_suspend(rmi_i2c->xport.rmi_dev, false);
+	if (ret) {
+		/* The core masks IRQ even when a function failed to suspend. */
+		error = rmi_driver_resume(rmi_i2c->xport.rmi_dev, false);
+		if (error)
+			dev_warn(&rmi_i2c->client->dev,
+				 "failed to undo RMI4 suspend: %d\n", error);
+	}
+
+	return ret;
+}
+
 static int rmi_i2c_suspend(struct device *dev)
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	struct rmi_i2c_xport *rmi_i2c = i2c_get_clientdata(client);
 	int ret;
+
+	if (rmi_i2c->zippo)
+		return rmi_i2c_zippo_suspend(rmi_i2c);
 
 	ret = rmi_driver_suspend(rmi_i2c->xport.rmi_dev, true);
 	if (ret)
@@ -308,6 +446,9 @@ static int rmi_i2c_resume(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct rmi_i2c_xport *rmi_i2c = i2c_get_clientdata(client);
 	int ret;
+
+	if (rmi_i2c->zippo)
+		return rmi_driver_resume(rmi_i2c->xport.rmi_dev, false);
 
 	ret = regulator_bulk_enable(ARRAY_SIZE(rmi_i2c->supplies),
 				    rmi_i2c->supplies);
@@ -329,6 +470,9 @@ static int rmi_i2c_runtime_suspend(struct device *dev)
 	struct rmi_i2c_xport *rmi_i2c = i2c_get_clientdata(client);
 	int ret;
 
+	if (rmi_i2c->zippo)
+		return rmi_i2c_zippo_suspend(rmi_i2c);
+
 	ret = rmi_driver_suspend(rmi_i2c->xport.rmi_dev, false);
 	if (ret)
 		dev_warn(dev, "Failed to resume device: %d\n", ret);
@@ -344,6 +488,9 @@ static int rmi_i2c_runtime_resume(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct rmi_i2c_xport *rmi_i2c = i2c_get_clientdata(client);
 	int ret;
+
+	if (rmi_i2c->zippo)
+		return rmi_driver_resume(rmi_i2c->xport.rmi_dev, false);
 
 	ret = regulator_bulk_enable(ARRAY_SIZE(rmi_i2c->supplies),
 				    rmi_i2c->supplies);
