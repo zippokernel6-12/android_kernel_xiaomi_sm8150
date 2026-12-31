@@ -1332,3 +1332,56 @@ DTB shell assertions pass against a parsed-source mock and reject
 four deliberately mutated ID, mask, status and drive-strength values.
 Actual DTB compilation and ARM64 build are CI-only. No active machine
 card, amplifier, Type-C accessory path, regulator or Android change.
+
+### Inactive Tavil card metadata and component mappings
+
+The Q6/MI2S backend patch 8a26dbf0f1d7fb78c2654ec67ab1ac0e47a03b5f
+passed DTB (53025383117), Kbuild (53025383336) and Image
+(53025383104). At the pinned Lenovo kernel
+5ec6f5cefe75eb3983a8413cb63a2718f64f4c20, sm8150-audio.dtsi places
+sound-tavil under audio_apr with model sm8150-tavil-snd-card.
+Stage that disabled child under the existing disabled APR, with
+12 of its 13 platform mappings (exclude the unmatched msm-compr-dsp)
+and the 28 CPU mappings for the already-staged Q6 and QUAT MI2S
+endpoints. Preserve each name/phandle pair and ordering within the
+selected Q6 subset; translate combined Lenovo MI2S.3 into the target
+msm-dai-q6-mi2s.6/.7 RX/TX names used by msm_sm8150_dailink.h.
+No new CPU/PCM provider, USB, display, AUXPCM, TDM or BT route.
+
+The effective lenovo-zippo-sm8150-mtp-overlay.dts includes
+sm8150-mtp-audio-overlay.dtsi (which includes sm8150-audio-overlay.dtsi)
+and the Lenovo common/Zippo audio overlays. From these preserve the
+stub codec phandle/name, 9.6 MHz Tavil MCLK metadata, five MI2S master
+flags and nine clock/microphone DAPM route pairs (AMIC2/BIAS2 headset,
+AMIC4/BIAS4 ANC-left, AMIC1/BIAS1 handset). The target codec/machine
+widget definitions contain those names. The Tavil component is an MFD
+platform child registered as tavil_codec, not the SLIM PGD's OF
+component; keep its name-based match and omit a fabricated phandle.
+Do not set qcom,wcd-codec-absent or pretend the stub replaces Tavil.
+Omit the four amplifier-related routing pairs, external display codec,
+MBHC thresholds/GPIO, FSA4480 handle, WSA properties and the generic
+optional link-selection flags. No new pin or electrical parameter:
+the two existing QUAT active/sleep states are now referenced solely
+by the disabled card under the exact Lenovo pinctrl names, without a
+default state. No pin selection, clock or regulator vote is made.
+
+The existing generic sm8150 machine driver is still excluded from
+ZIPPO_AUDIO_PCM. Its array assembly includes unsupported links and
+its pinctrl parser requires TDM states even for MI2S; do not enable
+it or add invented TDM states to make probe succeed. Next isolate
+a Zippo link profile (including name-only FE/codec matches) and its
+mandatory dependencies; ensure mapping and shared pin/clock lifetimes
+are safe before any card registration. This partial DT description is
+not sufficient for probing the existing full machine driver or for
+working audio. The CI retains the no-machine-object checks and adds
+a separate actual-DTB check of all 41 positional mappings, exact NUL-
+terminated routes, referenced pin states and card property whitelist.
+Local source checks confirm the selected Lenovo mappings and target
+link names, and that no pre-existing node property changes. Workflow
+YAML and Bash parse; the new shell check passes a source-derived fdtget
+mock and rejects seven mutations (swapped CPU phandles, changed platform
+name, enabled endpoint/card, extra Type-C property, changed routing
+string boundary and wrong pinctrl state). Real DTB and ARM64 build/link
+remain CI-only; local dtc/fdtget are not installed.
+Android fork heads remain a9d0a04/55dd233. No Android changes, vendor
+blobs, hardware activation, hardware tests or flash image.

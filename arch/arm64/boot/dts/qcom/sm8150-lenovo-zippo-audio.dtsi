@@ -121,18 +121,18 @@
 	};
 
 	/* Logical frontends from Lenovo msm-audio-lpass.dtsi. */
-	qcom,msm-pcm {
+	zippo_pcm0: qcom,msm-pcm {
 		compatible = "qcom,msm-pcm-dsp";
 		qcom,msm-pcm-dsp-id = <0>;
 		status = "disabled";
 	};
 
-	qcom,msm-pcm-routing {
+	zippo_routing: qcom,msm-pcm-routing {
 		compatible = "qcom,msm-pcm-routing";
 		status = "disabled";
 	};
 
-	qcom,msm-pcm-low-latency {
+	zippo_pcm1: qcom,msm-pcm-low-latency {
 		compatible = "qcom,msm-pcm-dsp";
 		qcom,msm-pcm-dsp-id = <1>;
 		qcom,msm-pcm-low-latency;
@@ -140,7 +140,7 @@
 		status = "disabled";
 	};
 
-	qcom,msm-ultra-low-latency {
+	zippo_pcm2: qcom,msm-ultra-low-latency {
 		compatible = "qcom,msm-pcm-dsp";
 		qcom,msm-pcm-dsp-id = <2>;
 		qcom,msm-pcm-low-latency;
@@ -148,7 +148,7 @@
 		status = "disabled";
 	};
 
-	qcom,msm-pcm-dsp-noirq {
+	zippo_pcm_noirq: qcom,msm-pcm-dsp-noirq {
 		compatible = "qcom,msm-pcm-dsp-noirq";
 		qcom,msm-pcm-low-latency;
 		qcom,latency-level = "ultra";
@@ -160,23 +160,23 @@
 		status = "disabled";
 	};
 
-	qcom,msm-compress-dsp {
+	zippo_compress: qcom,msm-compress-dsp {
 		compatible = "qcom,msm-compress-dsp";
 		status = "disabled";
 	};
 
-	qcom,msm-voip-dsp {
+	zippo_voip: qcom,msm-voip-dsp {
 		compatible = "qcom,msm-voip-dsp";
 		status = "disabled";
 	};
 
-	qcom,msm-pcm-voice {
+	zippo_voice: qcom,msm-pcm-voice {
 		compatible = "qcom,msm-pcm-voice";
 		qcom,destroy-cvd;
 		status = "disabled";
 	};
 
-	qcom,msm-stub-codec {
+	zippo_stub_codec: qcom,msm-stub-codec {
 		compatible = "qcom,msm-stub-codec";
 		status = "disabled";
 	};
@@ -186,12 +186,12 @@
 		status = "disabled";
 	};
 
-	qcom,msm-pcm-afe {
+	zippo_afe: qcom,msm-pcm-afe {
 		compatible = "qcom,msm-pcm-afe";
 		status = "disabled";
 	};
 
-	qcom,msm-pcm-loopback {
+	zippo_loopback: qcom,msm-pcm-loopback {
 		compatible = "qcom,msm-pcm-loopback";
 		status = "disabled";
 	};
@@ -207,12 +207,12 @@
 		status = "disabled";
 	};
 
-	qcom,msm-lsm-client {
+	zippo_lsm: qcom,msm-lsm-client {
 		compatible = "qcom,msm-lsm-client";
 		status = "disabled";
 	};
 
-	qcom,msm-pcm-hostless {
+	zippo_hostless: qcom,msm-pcm-hostless {
 		compatible = "qcom,msm-pcm-hostless";
 		status = "disabled";
 	};
@@ -417,6 +417,79 @@
 			iommus = <&apps_smmu 0x1b21 0>;
 			status = "disabled";
 		};
+
+		/*
+		 * Staged card metadata only. The existing generic machine
+		 * driver selects additional, unported links and is not built.
+		 */
+		sound-tavil {
+			compatible = "qcom,sm8150-asoc-snd-tavil";
+			qcom,model = "sm8150-tavil-snd-card";
+			status = "disabled";
+
+			asoc-platform = <&zippo_pcm0>, <&zippo_pcm1>, <&zippo_pcm2>,
+				<&zippo_voip>, <&zippo_voice>, <&zippo_loopback>,
+				<&zippo_compress>, <&zippo_hostless>, <&zippo_afe>,
+				<&zippo_lsm>, <&zippo_routing>, <&zippo_pcm_noirq>;
+			asoc-platform-names = "msm-pcm-dsp.0", "msm-pcm-dsp.1",
+				"msm-pcm-dsp.2", "msm-voip-dsp",
+				"msm-pcm-voice", "msm-pcm-loopback",
+				"msm-compress-dsp", "msm-pcm-hostless",
+				"msm-pcm-afe", "msm-lsm-client",
+				"msm-pcm-routing", "msm-pcm-dsp-noirq";
+
+			asoc-cpu = <&zippo_quat_mi2s_rx>, <&zippo_quat_mi2s_tx>,
+				<&zippo_sb_0_rx>, <&zippo_sb_0_tx>,
+				<&zippo_sb_1_rx>, <&zippo_sb_1_tx>,
+				<&zippo_sb_2_rx>, <&zippo_sb_2_tx>,
+				<&zippo_sb_3_rx>, <&zippo_sb_3_tx>,
+				<&zippo_sb_4_rx>, <&zippo_sb_4_tx>,
+				<&zippo_sb_5_tx>, <&zippo_afe_pcm_rx>,
+				<&zippo_afe_pcm_tx>, <&zippo_afe_proxy_rx>,
+				<&zippo_afe_proxy_tx>, <&zippo_incall_record_rx>,
+				<&zippo_incall_record_tx>, <&zippo_incall_music_rx>,
+				<&zippo_incall_music_2_rx>, <&zippo_sb_5_rx>,
+				<&zippo_sb_6_rx>, <&zippo_sb_7_rx>,
+				<&zippo_sb_7_tx>, <&zippo_sb_8_tx>,
+				<&zippo_proxy_rx>, <&zippo_proxy_tx>;
+			asoc-cpu-names = "msm-dai-q6-mi2s.6", "msm-dai-q6-mi2s.7",
+				"msm-dai-q6-dev.16384", "msm-dai-q6-dev.16385",
+				"msm-dai-q6-dev.16386", "msm-dai-q6-dev.16387",
+				"msm-dai-q6-dev.16388", "msm-dai-q6-dev.16389",
+				"msm-dai-q6-dev.16390", "msm-dai-q6-dev.16391",
+				"msm-dai-q6-dev.16392", "msm-dai-q6-dev.16393",
+				"msm-dai-q6-dev.16395", "msm-dai-q6-dev.224",
+				"msm-dai-q6-dev.225", "msm-dai-q6-dev.241",
+				"msm-dai-q6-dev.240", "msm-dai-q6-dev.32771",
+				"msm-dai-q6-dev.32772", "msm-dai-q6-dev.32773",
+				"msm-dai-q6-dev.32770", "msm-dai-q6-dev.16394",
+				"msm-dai-q6-dev.16396", "msm-dai-q6-dev.16398",
+				"msm-dai-q6-dev.16399", "msm-dai-q6-dev.16401",
+				"msm-dai-q6-dev.8194", "msm-dai-q6-dev.8195";
+
+			/* Tavil is an MFD child, not a DT codec phandle. */
+			asoc-codec = <&zippo_stub_codec>;
+			asoc-codec-names = "msm-stub-codec.1";
+
+			/* Only the verified clock and microphone routes, no amps. */
+			qcom,audio-routing =
+				"AIF4 VI", "MCLK",
+				"RX_BIAS", "MCLK",
+				"MADINPUT", "MCLK",
+				"AMIC2", "MIC BIAS2",
+				"MIC BIAS2", "Headset Mic",
+				"AMIC4", "MIC BIAS4",
+				"MIC BIAS4", "ANCLeft Headset Mic",
+				"AMIC1", "MIC BIAS1",
+				"MIC BIAS1", "Handset Mic";
+			qcom,tavil-mclk-clk-freq = <9600000>;
+			qcom,msm-mi2s-master = <1 1 1 1 1>;
+			pinctrl-names = "quat_mi2s_enable", "quat_mi2s_disable";
+			pinctrl-0 = <&zippo_quat_mi2s_active
+				     &zippo_quat_mi2s_data_active>;
+			pinctrl-1 = <&zippo_quat_mi2s_sleep
+				     &zippo_quat_mi2s_data_sleep>;
+		};
 	};
 
 	adsp-loader {
@@ -431,7 +504,7 @@
 };
 
 &tlmm {
-	/* Unreferenced until the card and shared MI2S clock ownership are ported. */
+	/* Referenced only by the disabled card; no default state. */
 	zippo_quat_mi2s_active: zippo-quat-mi2s-active-state {
 		pins = "gpio137", "gpio138";
 		function = "qua_mi2s";

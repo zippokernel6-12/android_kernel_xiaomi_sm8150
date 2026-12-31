@@ -355,8 +355,109 @@ jobs:
               done
             fi
           done
-          for node in "$q6/qcom,msm-dai-q6-usb-audio-rx" "$q6/qcom,msm-dai-q6-usb-audio-tx" /soc/audio-apr/sound-tavil; do
+          for node in "$q6/qcom,msm-dai-q6-usb-audio-rx" "$q6/qcom,msm-dai-q6-usb-audio-tx" /soc/audio-apr/sound-pahu; do
             if fdtget -l "$dtb" "$node" >/dev/null 2>&1; then exit 1; fi
+          done
+      - name: Verify the staged inactive Tavil machine-card mappings
+        shell: bash
+        run: |
+          set -euo pipefail
+          dtb=out/zippo/zippo.dtb
+          apr=/soc/audio-apr
+          card="$apr/sound-tavil"
+          tlmm=/soc/pinctrl@3100000
+          value() { fdtget -t u "$dtb" "$1" "$2"; }
+          phandle() { value "$1" phandle; }
+          string() { fdtget -t s "$dtb" "$1" "$2"; }
+          for node in "$apr" "$card"; do
+            test "$(string "$node" status)" = disabled
+          done
+          test "$(string "$card" compatible)" = qcom,sm8150-asoc-snd-tavil
+          test "$(string "$card" qcom,model)" = sm8150-tavil-snd-card
+          test -z "$(fdtget -l "$dtb" "$card")"
+          # Each positional name must resolve to the intended disabled provider.
+          check_map() {
+            local kind=$1 name node
+            local -a names=() refs=()
+            while read -r name node; do
+              test "$(string "$node" status)" = disabled
+              names+=("$name")
+              refs+=("$(phandle "$node")")
+            done
+            test "$(string "$card" "asoc-${kind}-names")" = "${names[*]}"
+            test "$(value "$card" "asoc-${kind}")" = "${refs[*]}"
+          }
+          check_map platform <<'EOF'
+            msm-pcm-dsp.0 /soc/qcom,msm-pcm
+            msm-pcm-dsp.1 /soc/qcom,msm-pcm-low-latency
+            msm-pcm-dsp.2 /soc/qcom,msm-ultra-low-latency
+            msm-voip-dsp /soc/qcom,msm-voip-dsp
+            msm-pcm-voice /soc/qcom,msm-pcm-voice
+            msm-pcm-loopback /soc/qcom,msm-pcm-loopback
+            msm-compress-dsp /soc/qcom,msm-compress-dsp
+            msm-pcm-hostless /soc/qcom,msm-pcm-hostless
+            msm-pcm-afe /soc/qcom,msm-pcm-afe
+            msm-lsm-client /soc/qcom,msm-lsm-client
+            msm-pcm-routing /soc/qcom,msm-pcm-routing
+            msm-pcm-dsp-noirq /soc/qcom,msm-pcm-dsp-noirq
+          EOF
+          check_map cpu <<'EOF'
+            msm-dai-q6-mi2s.6 /soc/qcom,msm-dai-mi2s/qcom,msm-dai-q6-mi2s-quat-rx
+            msm-dai-q6-mi2s.7 /soc/qcom,msm-dai-mi2s/qcom,msm-dai-q6-mi2s-quat-tx
+            msm-dai-q6-dev.16384 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-0-rx
+            msm-dai-q6-dev.16385 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-0-tx
+            msm-dai-q6-dev.16386 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-1-rx
+            msm-dai-q6-dev.16387 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-1-tx
+            msm-dai-q6-dev.16388 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-2-rx
+            msm-dai-q6-dev.16389 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-2-tx
+            msm-dai-q6-dev.16390 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-3-rx
+            msm-dai-q6-dev.16391 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-3-tx
+            msm-dai-q6-dev.16392 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-4-rx
+            msm-dai-q6-dev.16393 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-4-tx
+            msm-dai-q6-dev.16395 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-5-tx
+            msm-dai-q6-dev.224 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-be-afe-pcm-rx
+            msm-dai-q6-dev.225 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-be-afe-pcm-tx
+            msm-dai-q6-dev.241 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-afe-proxy-rx
+            msm-dai-q6-dev.240 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-afe-proxy-tx
+            msm-dai-q6-dev.32771 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-incall-record-rx
+            msm-dai-q6-dev.32772 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-incall-record-tx
+            msm-dai-q6-dev.32773 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-incall-music-rx
+            msm-dai-q6-dev.32770 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-incall-music-2-rx
+            msm-dai-q6-dev.16394 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-5-rx
+            msm-dai-q6-dev.16396 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-6-rx
+            msm-dai-q6-dev.16398 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-7-rx
+            msm-dai-q6-dev.16399 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-7-tx
+            msm-dai-q6-dev.16401 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-sb-8-tx
+            msm-dai-q6-dev.8194 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-proxy-rx
+            msm-dai-q6-dev.8195 /soc/qcom,msm-dai-q6/qcom,msm-dai-q6-proxy-tx
+          EOF
+          check_map codec <<'EOF'
+            msm-stub-codec.1 /soc/qcom,msm-stub-codec
+          EOF
+          # Compare the exact NUL-terminated strings, not just joined words.
+          route_bytes=$(printf '%s\0' \
+            'AIF4 VI' 'MCLK' \
+            'RX_BIAS' 'MCLK' \
+            'MADINPUT' 'MCLK' \
+            'AMIC2' 'MIC BIAS2' \
+            'MIC BIAS2' 'Headset Mic' \
+            'AMIC4' 'MIC BIAS4' \
+            'MIC BIAS4' 'ANCLeft Headset Mic' \
+            'AMIC1' 'MIC BIAS1' \
+            'MIC BIAS1' 'Handset Mic' | od -An -v -tu1 | xargs)
+          test "$(fdtget -t bu "$dtb" "$card" qcom,audio-routing)" = "$route_bytes"
+          test "$(value "$card" qcom,tavil-mclk-clk-freq)" = 9600000
+          test "$(value "$card" qcom,msm-mi2s-master)" = "1 1 1 1 1"
+          test "$(string "$card" pinctrl-names)" = "quat_mi2s_enable quat_mi2s_disable"
+          test "$(value "$card" pinctrl-0)" = "$(phandle "$tlmm/zippo-quat-mi2s-active-state") $(phandle "$tlmm/zippo-quat-mi2s-data-active-state")"
+          test "$(value "$card" pinctrl-1)" = "$(phandle "$tlmm/zippo-quat-mi2s-sleep-state") $(phandle "$tlmm/zippo-quat-mi2s-data-sleep-state")"
+          # No optional link-selection, amplifier, fallback codec or Type-C
+          # properties can slip into the card without an explicit review.
+          for prop in $(fdtget -p "$dtb" "$card"); do
+            case "$prop" in
+              compatible|status|qcom,model|asoc-platform|asoc-platform-names|asoc-cpu|asoc-cpu-names|asoc-codec|asoc-codec-names|qcom,audio-routing|qcom,tavil-mclk-clk-freq|qcom,msm-mi2s-master|pinctrl-names|pinctrl-0|pinctrl-1) ;;
+              *) echo "Unexpected Tavil card property: $prop" >&2; exit 1 ;;
+            esac
           done
       - name: Verify inactive audio NGD and remotely controlled BAM
         shell: bash
