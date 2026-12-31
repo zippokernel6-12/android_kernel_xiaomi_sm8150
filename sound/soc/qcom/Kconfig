@@ -284,4 +284,19 @@ config ZIPPO_AUDIO_QDSP6
 	  Initialization requires an available APR and audio ION child;
 	  the Zippo device tree keeps both disabled.
 
+config ZIPPO_AUDIO_TAVIL
+	bool "Legacy Tavil WCD934x codec for Lenovo Zippo"
+	depends on ZIPPO_AUDIO_SLIM_COMPAT && ZIPPO_AUDIO_QDSP6
+	depends on I2C=y && COMMON_CLK && GPIOLIB
+	depends on SND_SOC_WCD934X=n && SND_SOC_WCD9335=n
+	depends on SND_SOC_WCD_MBHC=n && SND_SOC_WCD_CLASSH=n
+	select MFD_CORE
+	select REGMAP_I2C
+	select SND_HWDEP
+	help
+	  Build the downstream WCD934x core, SLIMbus codec component,
+	  headset detection and calibration support for Zippo.
+	  Do not select the upstream codec stack, machine, SoundWire,
+	  WCD SPI/CPE or amplifier. All Zippo audio nodes stay disabled.
+
 endif #SND_SOC_QCOM

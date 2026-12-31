@@ -53,7 +53,8 @@ struct firmware_cal *wcdcal_get_fw_cal(struct fw_info *fw_data,
 }
 EXPORT_SYMBOL(wcdcal_get_fw_cal);
 
-#if IS_ENABLED(CONFIG_AUDIO_QGKI) || IS_ENABLED(CONFIG_RAPHAEL_AUDIO_TECHPACK)
+#if IS_ENABLED(CONFIG_AUDIO_QGKI) || IS_ENABLED(CONFIG_RAPHAEL_AUDIO_TECHPACK) || \
+	IS_ENABLED(CONFIG_ZIPPO_AUDIO_TAVIL)
 /* Preserve msm-5.4's codec interface number without changing ALSA's UAPI. */
 #ifndef SNDRV_HWDEP_IFACE_AUDIO_CODEC
 #define SNDRV_HWDEP_IFACE_AUDIO_CODEC 28
@@ -113,7 +114,7 @@ static int wcdcal_hwdep_ioctl_shared(struct snd_hwdep *hw,
 	mutex_unlock(&fw_data->lock);
 	return 0;
 }
-#endif /* CONFIG_AUDIO_QGKI || CONFIG_RAPHAEL_AUDIO_TECHPACK */
+#endif /* legacy codec hwdep support */
 
 #ifdef CONFIG_COMPAT
 struct wcdcal_ioctl_buffer32 {
@@ -127,7 +128,8 @@ enum {
 		_IOW('U', 0x1, struct wcdcal_ioctl_buffer32),
 };
 
-#if IS_ENABLED(CONFIG_AUDIO_QGKI) || IS_ENABLED(CONFIG_RAPHAEL_AUDIO_TECHPACK)
+#if IS_ENABLED(CONFIG_AUDIO_QGKI) || IS_ENABLED(CONFIG_RAPHAEL_AUDIO_TECHPACK) || \
+	IS_ENABLED(CONFIG_ZIPPO_AUDIO_TAVIL)
 static int wcdcal_hwdep_ioctl_compat(struct snd_hwdep *hw, struct file *file,
 		unsigned int cmd, unsigned long arg)
 {
@@ -148,12 +150,13 @@ static int wcdcal_hwdep_ioctl_compat(struct snd_hwdep *hw, struct file *file,
 	fw_user_compat.cal_type = fw_user32.cal_type;
 	return wcdcal_hwdep_ioctl_shared(hw, fw_user_compat);
 }
-#endif /* CONFIG_AUDIO_QGKI || CONFIG_RAPHAEL_AUDIO_TECHPACK */
+#endif /* legacy codec hwdep support */
 #else
 #define wcdcal_hwdep_ioctl_compat NULL
 #endif
 
-#if IS_ENABLED(CONFIG_AUDIO_QGKI) || IS_ENABLED(CONFIG_RAPHAEL_AUDIO_TECHPACK)
+#if IS_ENABLED(CONFIG_AUDIO_QGKI) || IS_ENABLED(CONFIG_RAPHAEL_AUDIO_TECHPACK) || \
+	IS_ENABLED(CONFIG_ZIPPO_AUDIO_TAVIL)
 static int wcdcal_hwdep_ioctl(struct snd_hwdep *hw, struct file *file,
 		unsigned int cmd, unsigned long arg)
 {
@@ -244,5 +247,5 @@ int wcd_cal_create_hwdep(void *data, int node,
 {
 	return 0;
 }
-#endif /* CONFIG_AUDIO_QGKI || CONFIG_RAPHAEL_AUDIO_TECHPACK */
+#endif /* legacy codec hwdep support */
 EXPORT_SYMBOL(wcd_cal_create_hwdep);

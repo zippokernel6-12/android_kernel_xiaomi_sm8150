@@ -164,14 +164,16 @@ jobs:
         run: |
           set -o pipefail
           make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" Image 2>&1 | tee out/image-build.log
-      - name: Verify isolated audio transport and QDSP6 service objects
+      - name: Verify isolated audio transport, QDSP6 and Tavil codec objects
         shell: bash
         run: |
           set -euo pipefail
           grep -Fx CONFIG_ZIPPO_AUDIO_TRANSPORT=y out/.config
           grep -Fx CONFIG_ZIPPO_AUDIO_SLIM_COMPAT=y out/.config
           grep -Fx CONFIG_ZIPPO_AUDIO_QDSP6=y out/.config
-          for option in RAPHAEL_AUDIO_TECHPACK QCOM_APR SND_SOC_QDSP6 MFD_WCD934X SND_SOC_WCD934X; do
+          grep -Fx CONFIG_ZIPPO_AUDIO_TAVIL=y out/.config
+          grep -Fx CONFIG_SND_HWDEP=y out/.config
+          for option in RAPHAEL_AUDIO_TECHPACK QCOM_APR SND_SOC_QDSP6 MFD_WCD934X SND_SOC_WCD934X SND_SOC_WCD_MBHC SND_SOC_WCD_CLASSH SND_SOC_WCD9335; do
             ! grep -Eq "^CONFIG_${option}=[ym]$" out/.config || exit 1
           done
           for obj in ipc/apr ipc/apr_v2 ipc/apr_tal_rpmsg dsp/audio_notifier dsp/audio_ssr dsp/adsp-loader; do
@@ -181,10 +183,19 @@ jobs:
             test -s "out/techpack/audio/dsp/$obj.o"
           done
           test ! -e out/techpack/audio/dsp/codecs/built-in.a
-          test ! -e out/techpack/audio/dsp/audio_slimslave.o
+          test -s out/techpack/audio/dsp/audio_slimslave.o
           test ! -e out/techpack/audio/dsp/msm-dts-srs-tm-config.o
           test ! -e out/techpack/audio/dsp/avtimer.o
-          test ! -e out/techpack/audio/asoc/built-in.a
+          codecs=out/techpack/audio/asoc/codecs
+          for obj in wcd9xxx-rst wcd9xxx-core-init wcd9xxx-core wcd9xxx-irq wcd9xxx-slimslave wcd9xxx-utils wcd9335-regmap wcd9335-tables msm-cdc-pinctrl msm-cdc-supply wcd934x/wcd934x-regmap wcd934x/wcd934x-tables wcd9xxx-common-v2 wcd9xxx-resmgr-v2 wcd-dsp-utils wcd-dsp-mgr wcd-clsh wcdcal-hwdep wcd9xxx-soc-init audio-ext-clk-up wcd-mbhc-v2 wcd-mbhc-adc wcd934x/wcd934x wcd934x/wcd934x-dsp-cntl wcd934x/wcd934x-mbhc wcd934x/wcd934x-dsd; do
+            test -s "$codecs/$obj.o"
+          done
+          for obj in wcd-spi wcd_cpe_core wsa881x wcd9335 msm_stub; do
+            test ! -e "$codecs/$obj.o"
+          done
+          test ! -e "$codecs/tfa98xx/built-in.a"
+          test ! -e out/techpack/audio/asoc/platform_dlkm.o
+          test ! -e out/techpack/audio/asoc/machine_dlkm.o
           test -s out/techpack/audio/soc/slim_compat_ds.o
           test -s out/techpack/audio/soc/slim_compat_up.o
           test ! -e out/techpack/audio/soc/btfm_slim.o

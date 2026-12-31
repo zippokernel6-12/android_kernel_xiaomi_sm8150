@@ -1,3 +1,8 @@
+# Zippo's first ASoC stage includes only codec objects. Do not select
+# machine/PCM drivers even if there are mainline flags in the config.
+ifeq ($(CONFIG_ZIPPO_AUDIO_TAVIL),y)
+obj-y += codecs/
+else
 # We can build either as part of a standalone Kernel build or as
 # an external module.  Determine which mechanism is being used
 ifeq ($(MODNAME),)
@@ -344,3 +349,5 @@ cpe_lsm_dlkm-y := $(CPE_LSM_OBJS)
 
 obj-$(CONFIG_SND_SOC_GVM_AUTO_SPF) += gvm_spf_machine_dlkm.o
 gvm_spf_machine_dlkm-y := $(SPF_MACHINE_OBJS)
+
+endif # ZIPPO_AUDIO_TAVIL

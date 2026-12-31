@@ -112,4 +112,6 @@ obj-y += dsp/
 obj-y += ipc/
 ifneq ($(CONFIG_ZIPPO_AUDIO_TRANSPORT), y)
 obj-y += asoc/
+else
+obj-$(CONFIG_ZIPPO_AUDIO_TAVIL) += asoc/
 endif

@@ -9,6 +9,29 @@
 
 #define NUM_DRIVERS_REG_RET 3
 
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+static int __init wcd9xxx_core_init(void)
+{
+	int ret;
+
+	ret = msm_cdc_pinctrl_drv_init();
+	if (ret)
+		return ret;
+
+	ret = wcd9xxx_irq_drv_init();
+	if (ret)
+		goto unregister_pinctrl;
+
+	ret = wcd9xxx_init();
+	if (!ret)
+		return 0;
+
+	wcd9xxx_irq_drv_exit();
+unregister_pinctrl:
+	msm_cdc_pinctrl_drv_exit();
+	return ret;
+}
+#else
 static int __init wcd9xxx_core_init(void)
 {
 	int ret[NUM_DRIVERS_REG_RET] = {0};
@@ -33,6 +56,7 @@ static int __init wcd9xxx_core_init(void)
 
 	return 0;
 }
+#endif
 module_init(wcd9xxx_core_init);
 
 static void __exit wcd9xxx_core_exit(void)

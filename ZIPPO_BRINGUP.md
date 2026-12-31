@@ -1126,3 +1126,59 @@ child and exact SMMU reference in the actual DTB. Full kernel and
 DTB compile/link are CI-only; no hardware testing or flash image.
 Official device/common and Android fork heads are unchanged
 (e641870/ad80a6f, a9d0a04/55dd233); no Android/vendor changes.
+
+### Inactive legacy WCD934x Tavil core and ASoC component
+
+Official Lenovo kernel 5ec6f5cefe75eb3983a8413cb63a2718f64f4c20:
+lenovo-sm8150-overlay/zippo/sm8150-audio-overlay.dtsi disables
+wcd9360_cdc (Pahu) and enables wcd934x_cdc (Tavil). The original
+sm8150auto.conf selects the WCD9XXX core, WCD934x and its MBHC/ADC,
+DSD, external clock and MSM codec pinctrl support. The existing
+6.12 legacy codec code is the technical implementation, not a
+source of Lenovo hardware parameters. ZIPPO_AUDIO_TAVIL requires
+the already-tested QDSP6 and SLIMbus profiles, I2C/regmap (shared
+core compile dependency), clock/GPIO, MFD and ALSA hwdep. Explicitly
+exclude upstream WCD934x/WCD9335 and MBHC/Class-H, which have
+conflicting ownership or symbol names. The downstream flags are
+local to techpack/audio, not global upstream codec selections.
+
+Select only the codec subdirectory in ASoC for Zippo: the 12 core
+objects (including the shared WCD9335 register definitions), eight
+common/resource/clock/calibration/DSP-manager objects, two MBHC
+objects and four Tavil component objects. Also build audio_slimslave
+in the existing gated Q6 initialization. No PCM frontends, machine
+card, legacy WCD9335 component, WSA, TFA9874, SoundWire controller,
+WCD GPIO provider, SPI/CPE or Raphael/Davi board flags selected.
+The common DSP manager/control code is linked as a dependency,
+not a new DSP-manager DT device or firmware activation.
+
+For Zippo, register only the downstream Tavil SLIMbus driver and
+limit its ID table to tavil-slim-pgd; none of the four legacy I2C
+codec drivers register. The Zippo core init registers reset
+pinctrl, IRQ controller and SLIM driver in order, and unwinds the
+previous registrations on failure. Select the existing 6.12 real
+hwdep calibration ABI (including compat ioctl), rather than the
+fallback that reports success without creating a device. No hwdep
+is instantiated without a future ALSA card/component probe. There
+is no change to Raphael's build profile, driver registration or
+hwdep behavior.
+
+All Tavil nodes, SLIMbus/ADSP controllers and regulators remain
+disabled exactly as in the preceding DTB; no new board values,
+firmware calls, voltage/load changes or pin/clock enables. Codec
+GPIO/pin routing, SPI/CPE firmware interfaces, SoundWire, shared
+supply sequencing, child-device work/SSR lifetime, MBHC behavior
+and PCM/mixer routing still need review and actual hardware
+testing. Do not equate built-in codec support with functioning
+sound or a safe activation sequence.
+
+Local GNU make evaluation produced 26 codec objects plus the
+existing QDSP6 group with audio_slimslave, no machine/PCM or
+amplifier, and unchanged transport-only and Raphael selections.
+The extracted core init passed host C tests for success and all
+three registration failures with reverse unwind. Workflow YAML
+and Bash checks passed. CI verifies the built-in objects, excludes
+unrelated groups and recompiles the existing inactive DTB; only
+CI performs the real ARM64 compile/link. Official device/common
+and Android fork heads remain e641870/ad80a6f and a9d0a04/55dd233.
+No vendor blobs, Android changes, hardware testing or flash image.

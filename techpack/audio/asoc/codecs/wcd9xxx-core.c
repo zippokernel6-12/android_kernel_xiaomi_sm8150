@@ -1666,6 +1666,7 @@ static int wcd9xxx_i2c_suspend(struct device *dev)
 }
 
 static const struct slim_device_id wcd_slim_device_id[] = {
+#ifndef CONFIG_ZIPPO_AUDIO_TAVIL
 	{"sitar-slim", 0},
 	{"sitar1p1-slim", 0},
 	{"tabla-slim", 0},
@@ -1674,6 +1675,7 @@ static const struct slim_device_id wcd_slim_device_id[] = {
 	{"tapan-slim-pgd", 0},
 	{"tomtom-slim-pgd", WCD9330},
 	{"tasha-slim-pgd", WCD9335},
+#endif
 	{"tavil-slim-pgd", WCD934X},
 	{}
 };
@@ -1776,6 +1778,10 @@ int wcd9xxx_init(void)
 
 	wcd9xxx_set_intf_type(WCD9XXX_INTERFACE_TYPE_PROBING);
 
+	/* Zippo has only the downstream Tavil SLIMbus endpoints. */
+	if (IS_ENABLED(CONFIG_ZIPPO_AUDIO_TAVIL))
+		return slim_driver_register(&wcd_slim_driver);
+
 	ret[0] = i2c_add_driver(&tabla_i2c_driver);
 	if (ret[0])
 		pr_err("%s: Failed to add the tabla2x I2C driver: %d\n",
@@ -1812,6 +1818,11 @@ int wcd9xxx_init(void)
 void wcd9xxx_exit(void)
 {
 	wcd9xxx_set_intf_type(WCD9XXX_INTERFACE_TYPE_PROBING);
+
+	if (IS_ENABLED(CONFIG_ZIPPO_AUDIO_TAVIL)) {
+		slim_driver_unregister(&wcd_slim_driver);
+		return;
+	}
 
 	i2c_del_driver(&tabla_i2c_driver);
 	i2c_del_driver(&wcd9xxx_i2c_driver);
