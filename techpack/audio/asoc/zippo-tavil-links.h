@@ -5,17 +5,19 @@
 #include <sound/soc.h>
 
 /*
- * The future card driver must supply real Tavil init/unwind, parameter
- * fixup and SLIMbus channel-map operations. No link may be registered
- * before those operations and the DSP/codec lifetimes are implemented.
+ * The future card driver must supply real Tavil init/unwind. The fixed
+ * SLIM0 backend operations are provided here, but no link may be
+ * registered before codec map initialization and the DSP/codec lifetimes
+ * are implemented.
  */
 struct zippo_tavil_link_ops {
 	int (*rx_init)(struct snd_soc_pcm_runtime *rtd);
 	void (*rx_exit)(struct snd_soc_pcm_runtime *rtd);
-	int (*be_fixup)(struct snd_soc_pcm_runtime *rtd,
-			struct snd_pcm_hw_params *params);
-	const struct snd_soc_ops *be_ops;
 };
+
+int zippo_tavil_slim0_fixup(struct snd_soc_pcm_runtime *rtd,
+			    struct snd_pcm_hw_params *params);
+extern const struct snd_soc_ops zippo_tavil_slim0_ops;
 
 /*
  * Prepare per-device links, not a registered card. On success, the

@@ -71,7 +71,6 @@ struct zippo_link_set {
 	struct snd_soc_dai_link_component cpus[ZIPPO_NUM_LINKS];
 	struct snd_soc_dai_link_component codecs[ZIPPO_NUM_LINKS];
 	struct snd_soc_dai_link_component platforms[ZIPPO_NUM_LINKS];
-	struct snd_soc_ops be_ops;
 };
 
 static bool zippo_node_available(struct device_node *np)
@@ -194,8 +193,7 @@ int zippo_tavil_prepare_links(struct device *dev,
 		return -ENODEV;
 	if (of_property_read_bool(dev->of_node, "qcom,wcd-codec-absent"))
 		return -EINVAL;
-	if (!ops || !ops->rx_init || !ops->rx_exit || !ops->be_fixup ||
-	    !ops->be_ops || !ops->be_ops->hw_params)
+	if (!ops || !ops->rx_init || !ops->rx_exit)
 		return -EINVAL;
 
 	group = devres_open_group(dev, NULL, GFP_KERNEL);
@@ -265,12 +263,11 @@ int zippo_tavil_prepare_links(struct device *dev,
 	set->codecs[ZIPPO_SLIM0_TX].dai_name = "tavil_tx1";
 	set->links[ZIPPO_SLIM0_RX].init = ops->rx_init;
 	set->links[ZIPPO_SLIM0_RX].exit = ops->rx_exit;
-	set->be_ops = *ops->be_ops;
 	for (i = ZIPPO_SLIM0_RX; i <= ZIPPO_SLIM0_TX; i++) {
 		set->codecs[i].name = "tavil_codec";
 		set->platforms[i].of_node = routing;
-		set->links[i].be_hw_params_fixup = ops->be_fixup;
-		set->links[i].ops = &set->be_ops;
+		set->links[i].be_hw_params_fixup = zippo_tavil_slim0_fixup;
+		set->links[i].ops = &zippo_tavil_slim0_ops;
 	}
 
 	devres_remove_group(dev, group);

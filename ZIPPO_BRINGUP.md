@@ -1445,3 +1445,58 @@ or physical resource dependencies, in addition to the prior excluded
 machine and DTB checks. Actual ARM64 compile/link remains CI-only.
 Android fork heads remain a9d0a04/55dd233; no Android changes, vendor
 blobs, hardware tests, flash or boot image.
+
+### Fixed, inactive Tavil SLIMbus 0 backend operations
+
+The independent link constructor at 288d325140603d24447bdb8b9fe08c33e412d619
+passed DTB (53040026187), Kbuild (53040026214) and Image
+(53040026185). The pinned official Lenovo sm8150.c
+(5ec6f5cefe75eb3983a8413cb63a2718f64f4c20) sets both SLIM_RX_0
+and SLIM_TX_0 to 48000 Hz, S16_LE and one channel, fixes BE
+parameters in msm_be_hw_params_fixup and reads the codec DAI
+channel map before setting the Q6 CPU DAI in msm_snd_hw_params.
+Implement those operations in the separate zippo-tavil-slim0.o
+under the existing ZIPPO_AUDIO_MACHINE_LINKS option. Both BEs now
+use the immutable local operations; the constructor still requires
+real card-specific RX init and exit callbacks and invokes neither.
+
+Check one CPU and codec DAI, the expected routing link ID, matching
+Q6 port ID and codec driver DAI name, and the stream direction.
+Fix the rate and channel intervals (including interval flags)
+and format mask to the Lenovo initial values; there are no mixer
+overrides yet. Allocate full-size TX16/RX8 map buffers according to
+the Lenovo Tavil full map, query the real codec DAI and propagate
+its error. Require exactly one DAPM-selected channel in the
+correct direction, not a guessed slot or a truncated multichannel
+list: the target Tavil hw_params consumes the whole selected list.
+RX accepts 144-151. Restrict ordinary TX1 to 128-139 based on
+the target wcd934x.c port definitions and tavil_set_decimator_rate
+(ports 12 and 14-15 unsupported, port 13 reserved for MAD by
+Lenovo msm_audrx_init/tavil_set_channel_map). This conservative
+restriction is not new board routing evidence. Only a valid
+mono map reaches the real Q6 DAI set_channel_map, whose error is
+returned unchanged. No firmware, clock, GPIO, regulator or
+card-registration callback is added.
+
+Do not call the legacy codec set_channel_map as card RX init yet.
+wcd9xxx_init_slimslave currently changes channel counts and frees
+devm-owned RX/TX arrays (TX can be an interior pointer) on partial
+claim failure, then can return success; Tavil ignores the return
+and adds the MAD list entry without checking successful initialization.
+The compatibility slim_query_ch/slim_dealloc_ch ownership and
+codec removal paths also need transactional claim/unwind review.
+Next fix this lifetime and error handling before implementing the
+full Lenovo RX init, AFE codec/slave config, MCLK/DAPM, ADSP readiness,
+SSR and teardown. No card registration or DT enablement is safe yet.
+
+Host tests of the new C backend against mock ASoC APIs passed
+136 assertions (both directions, fixed masks/intervals, selected
+slot forwarding, invalid runtime/DAI/stream/parameters, empty,
+oversize, wrong-direction and reserved-slot maps, and propagated
+get/set errors). GNU make selection, YAML/Bash and patch whitespace
+checks passed. Kbuild and Image CI verify both objects and their
+cross-references, real ASoC get/set map symbols, and absence of
+registration, initcall and direct physical-resource dependencies.
+Actual ARM64 compilation/linking is CI-only. No DTS, Android,
+vendor blob, hardware activation, hardware tests, flash or boot
+image changes.

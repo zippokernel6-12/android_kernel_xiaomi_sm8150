@@ -72,6 +72,24 @@ jobs:
             echo "Unexpected hardware or card-registration dependency"
             exit 1
           fi
+          slim_obj=out/techpack/audio/asoc/zippo-tavil-slim0.o
+          test -s "$slim_obj"
+          llvm-nm --defined-only "$slim_obj" > out/zippo-tavil-slim0-defined.txt
+          grep -w zippo_tavil_slim0_fixup out/zippo-tavil-slim0-defined.txt
+          grep -w zippo_tavil_slim0_ops out/zippo-tavil-slim0-defined.txt
+          if grep -E '__initcall|init_module' out/zippo-tavil-slim0-defined.txt; then
+            echo "Unexpected Tavil SLIM0 initcall"
+            exit 1
+          fi
+          llvm-nm --undefined-only "$slim_obj" > out/zippo-tavil-slim0-undefined.txt
+          grep -w snd_soc_dai_get_channel_map out/zippo-tavil-slim0-undefined.txt
+          grep -w snd_soc_dai_set_channel_map out/zippo-tavil-slim0-undefined.txt
+          grep -w zippo_tavil_slim0_fixup out/zippo-tavil-links-undefined.txt
+          grep -w zippo_tavil_slim0_ops out/zippo-tavil-links-undefined.txt
+          if grep -E ' (.*snd_soc_.*register_card|.*platform_driver_register|.*pinctrl_.*|.*regulator_.*|.*clk_.*|.*afe_.*|.*fsa4480_.*)$' out/zippo-tavil-slim0-undefined.txt; then
+            echo "Unexpected SLIM0 hardware or card-registration dependency"
+            exit 1
+          fi
           for obj in msm-common sm8150 machine_815x_init machine_dlkm; do
             test ! -e "out/techpack/audio/asoc/$obj.o"
           done

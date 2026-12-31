@@ -27,7 +27,7 @@ platform_dlkm-y := msm-audio-effects-q6-v2.o \
 	platform_init.o \
 	msm-dai-slim.o \
 	msm-qti-pp-config.o
-obj-$(CONFIG_ZIPPO_AUDIO_MACHINE_LINKS) += zippo-tavil-links.o
+obj-$(CONFIG_ZIPPO_AUDIO_MACHINE_LINKS) += zippo-tavil-links.o zippo-tavil-slim0.o
 endif
 else
 # We can build either as part of a standalone Kernel build or as
