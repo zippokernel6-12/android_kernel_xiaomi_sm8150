@@ -1385,3 +1385,63 @@ string boundary and wrong pinctrl state). Real DTB and ARM64 build/link
 remain CI-only; local dtc/fdtget are not installed.
 Android fork heads remain a9d0a04/55dd233. No Android changes, vendor
 blobs, hardware activation, hardware tests or flash image.
+
+### Independent initial Tavil machine-link profile
+
+The disabled card mapping patch 494ca5228a93b8471a5f083e832d3191f15e0dbd
+passed DTB (53033578622), Kbuild (53033578596) and Image
+(53033578573). The pinned official Lenovo kernel
+5ec6f5cefe75eb3983a8413cb63a2718f64f4c20, techpack/audio/asoc/sm8150.c
+(msm_common_dai_links and msm_tavil_be_dai_links), defines the initial
+regular multimedia FEs SM8150 Media1/Media2, MultiMedia1/2, PCM DSP 0
+with the ordinary DPCM dummy codec, and SLIMBUS_0_RX/TX with Q6 port
+IDs 0x4000/0x4001, msm-pcm-routing and real Tavil tavil_rx1/tavil_tx1.
+The target routing header, FE and Q6 driver, and Tavil codec expose
+these names and IDs. Keep their playback/capture flags, FE trigger
+order, no-PCM BE flags and the direct Tavil link; do not inherit the
+newer machine's unrelated dynamic-BE, external amplifier or stub
+replacement paths. This is a conservative four-link starting subset,
+not the full Lenovo card or a claim of HAL/ALSA numbering parity.
+
+ZIPPO_AUDIO_MACHINE_LINKS builds only zippo-tavil-links.o alongside
+the already-tested PCM profile. The constructor creates private
+mutable ASoC links, component arrays and a copy of the BE operations
+per device. Preserve the FE DAI and Tavil MFD codec name matching,
+resolve the PCM/routing platforms and one-DAI Q6 ports through the
+staged positional DT phandles, and validate unique required names,
+parallel array lengths, compatible, Q6 parent, exact numeric IDs
+and availability of every ancestor. An available Zippo Tavil card
+under an available APR is mandatory; the current DTB fails that
+gate. Reject the wcd-codec-absent fallback. Balance OF references
+with devres actions and release the entire group on any failed
+allocation, property validation or reference action. On success
+the later card driver owns the devres lifetime and must unregister
+before release. No static link or component is mutated.
+
+The caller must supply real RX init/exit, BE parameter fixup and
+SLIMbus hw_params/channel-map operations; none are implemented as
+no-ops. The constructor invokes no callback or firmware operation,
+registers no device or ALSA card, and has no initcall. It does not
+test ASoC component registration, DSP readiness or active signal
+routing. The generic sm8150, msm-common, machine_815x_init,
+machine_dlkm and unrelated board drivers remain excluded. All DT
+nodes, including the card, supply, UFS and USB groups, are unchanged.
+QUAT MI2S, other SLIMbus/voice links, MBHC/Type-C, amplifiers,
+clock/pinctrl ownership, codec initialization, DSP channel mapping
+and active teardown/SSR still require review; next implement the
+direct Tavil SLIM0 backend callbacks before considering registration.
+
+Host C mocks of the actual constructor passed 35 cases: valid
+independent per-device allocation, unavailable and wrong board/card/
+parent/provider, malformed/missing/duplicate mappings, wrong IDs,
+fallback and missing callback rejection, and injected failures at
+each devres allocation/action step. All references and resources
+balance on failures and release. GNU make selects only the extra
+constructor for this option, omits it from PCM-only and Tavil-only,
+and produces unchanged legacy SM8150 object selection. Workflow
+YAML/Bash parse and diff checks pass. Kbuild and Image CI assert
+the constructor object/symbol and absence of initcall, registration
+or physical resource dependencies, in addition to the prior excluded
+machine and DTB checks. Actual ARM64 compile/link remains CI-only.
+Android fork heads remain a9d0a04/55dd233; no Android changes, vendor
+blobs, hardware tests, flash or boot image.

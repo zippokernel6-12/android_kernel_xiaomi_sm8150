@@ -45,6 +45,7 @@ jobs:
           grep -Fx CONFIG_ZIPPO_AUDIO_QDSP6=y out/.config
           grep -Fx CONFIG_ZIPPO_AUDIO_TAVIL=y out/.config
           grep -Fx CONFIG_ZIPPO_AUDIO_PCM=y out/.config
+          grep -Fx CONFIG_ZIPPO_AUDIO_MACHINE_LINKS=y out/.config
           grep -Fx CONFIG_SND_SOC_COMPRESS=y out/.config
           make O=out ARCH=arm64 LLVM=1 -j2 techpack/audio/
       - name: Check PCM object without machine-private LPASS dependency
@@ -56,6 +57,19 @@ jobs:
           llvm-nm --undefined-only "$obj" > out/zippo-dai-q6-undefined.txt
           if grep -w msm_lpass_audio_hw_vote_req out/zippo-dai-q6-undefined.txt; then
             echo "Unexpected machine-card LPASS vote dependency"
+            exit 1
+          fi
+          link_obj=out/techpack/audio/asoc/zippo-tavil-links.o
+          test -s "$link_obj"
+          llvm-nm --defined-only "$link_obj" > out/zippo-tavil-links-defined.txt
+          grep -w zippo_tavil_prepare_links out/zippo-tavil-links-defined.txt
+          if grep -E '__initcall|init_module' out/zippo-tavil-links-defined.txt; then
+            echo "Unexpected Tavil link constructor initcall"
+            exit 1
+          fi
+          llvm-nm --undefined-only "$link_obj" > out/zippo-tavil-links-undefined.txt
+          if grep -E ' (.*snd_soc_.*register_card|.*platform_driver_register|.*pinctrl_.*|.*regulator_.*|.*clk_.*|.*afe_.*|.*fsa4480_.*)$' out/zippo-tavil-links-undefined.txt; then
+            echo "Unexpected hardware or card-registration dependency"
             exit 1
           fi
           for obj in msm-common sm8150 machine_815x_init machine_dlkm; do

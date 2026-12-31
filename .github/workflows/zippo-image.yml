@@ -173,6 +173,7 @@ jobs:
           grep -Fx CONFIG_ZIPPO_AUDIO_QDSP6=y out/.config
           grep -Fx CONFIG_ZIPPO_AUDIO_TAVIL=y out/.config
           grep -Fx CONFIG_ZIPPO_AUDIO_PCM=y out/.config
+          grep -Fx CONFIG_ZIPPO_AUDIO_MACHINE_LINKS=y out/.config
           grep -Fx CONFIG_SND_SOC_COMPRESS=y out/.config
           grep -Fx CONFIG_SND_HWDEP=y out/.config
           for option in RAPHAEL_AUDIO_TECHPACK QCOM_APR SND_SOC_QDSP6 MFD_WCD934X SND_SOC_WCD934X SND_SOC_WCD_MBHC SND_SOC_WCD_CLASSH SND_SOC_WCD9335; do
@@ -207,6 +208,19 @@ jobs:
           llvm-nm --undefined-only out/techpack/audio/asoc/msm-dai-q6-v2.o > out/zippo-dai-q6-undefined.txt
           if grep -w msm_lpass_audio_hw_vote_req out/zippo-dai-q6-undefined.txt; then
             echo "Unexpected machine-card LPASS vote dependency"
+            exit 1
+          fi
+          link_obj=out/techpack/audio/asoc/zippo-tavil-links.o
+          test -s "$link_obj"
+          llvm-nm --defined-only "$link_obj" > out/zippo-tavil-links-defined.txt
+          grep -w zippo_tavil_prepare_links out/zippo-tavil-links-defined.txt
+          if grep -E '__initcall|init_module' out/zippo-tavil-links-defined.txt; then
+            echo "Unexpected Tavil link constructor initcall"
+            exit 1
+          fi
+          llvm-nm --undefined-only "$link_obj" > out/zippo-tavil-links-undefined.txt
+          if grep -E ' (.*snd_soc_.*register_card|.*platform_driver_register|.*pinctrl_.*|.*regulator_.*|.*clk_.*|.*afe_.*|.*fsa4480_.*)$' out/zippo-tavil-links-undefined.txt; then
+            echo "Unexpected hardware or card-registration dependency"
             exit 1
           fi
           test -s out/techpack/audio/soc/slim_compat_ds.o

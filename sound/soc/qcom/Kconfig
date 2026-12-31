@@ -310,4 +310,14 @@ config ZIPPO_AUDIO_PCM
 	  Initialization requires the available Zippo APR/ION and routing
 	  nodes; the Zippo device tree keeps all of them disabled.
 
+config ZIPPO_AUDIO_MACHINE_LINKS
+	bool "Initial Tavil machine-card link profile for Lenovo Zippo"
+	depends on ZIPPO_AUDIO_PCM
+	help
+	  Build the independent, per-device DAI link constructor for the
+	  first two multimedia frontends and direct Tavil SLIMbus 0 RX/TX.
+	  The constructor requires real machine callbacks and available DT
+	  providers. It does not register a card or a platform driver and
+	  does not select GPIOs, pinctrl, clocks, amplifiers or other links.
+
 endif #SND_SOC_QCOM
