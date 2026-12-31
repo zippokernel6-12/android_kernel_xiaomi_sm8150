@@ -1003,3 +1003,78 @@ OF DMA and BAM objects, checks the Image built-in objects, and checks
 the disabled DT resources, dynamic phandle and absence of guessed
 pipe indices, IOMMU configuration or BAM count/clock parameters.
 No boot image or hardware enable.
+
+### Inactive Tavil codec endpoints and legacy SLIMbus bridge
+
+Official Lenovo kernel 5ec6f5cefe75eb3983a8413cb63a2718f64f4c20:
+sm8150-audio-overlay.dtsi defines the Tavil PGD elemental address
+00 01 50 02 17 02 and its IFD 00 00 50 02 17 02. Zippo's overlay
+enables Tavil and disables Pahu. Translate the former addresses into
+the upstream SLIMbus enumeration tuple (manufacturer 0x217, product
+0x250, device index 1 or 0, instance 0). The target's existing
+technical bridge translates the downstream SLIMbus API into upstream
+NGD operations; the downstream core expects "tavil-slim-pgd" and
+"tavil-slim-ifd". Do not select upstream MFD_WCD934X in parallel
+(the same SLIM addresses would compete). Build only the two bridge
+objects under ZIPPO_AUDIO_SLIM_COMPAT; not the BTFM, machine, WCD
+codec core, SoundWire or DSP drivers. The old Raphael build selection
+is unchanged. Limit the Zippo bridge to explicit available Tavil
+endpoints, with a separate IFD marker. The generic SLIMbus DT child
+walker previously ignored status; use available children only.
+Put the bridge-owned PGD's name, OF reference and allocation in
+its device release callback, not immediately after put_device;
+the caller-owned IFD retains its existing ownership. This does
+not resolve all legacy bridge worker/SSR lifetime questions.
+
+The official common audio overlay changes the microphone routing
+and removes WSA routing parameters; no machine-card or amplifier
+changes here. The old Tavil node requests the following supplies
+(all static while codec is powered):
+
+| Legacy consumer | Supply | Exact voltage request | Load |
+| --- | --- | --- | --- |
+| cdc-vdd-buck | S4A | 1800000 uV | 650000 uA |
+| cdc-buck-sido | S4A | 1800000 uV | 500000 uA |
+| cdc-vdd-tx-h | S4A | 1800000 uV | 25000 uA |
+| cdc-vdd-rx-h | S4A | 1800000 uV | 25000 uA |
+| cdc-vddpx-1 | S4A | 1800000 uV | 10000 uA |
+| cdc-vdd-3v3 | BOB | 3300000 uV | 16800 uA |
+
+Reference the existing disabled fixed S4A provider and disabled
+PM8150L BOB group, not fabricated individual rails. The five S4A
+requests share a regulator; do not activate or assume the combined
+load, and do not alter the existing provider constraints. S4A is a
+firmware-maintained stub in Lenovo's sm8150-regulator.dtsi. BOB
+ownership/input and the safe sequencing of both need hardware
+verification. The static supply metadata is not an active vote.
+
+The same official audio overlay gives GPIO123 for WCD IRQ and
+GPIO143 for reset, with the original active/sleep pin states in
+sm8150-pinctrl.dtsi (GPIO123 input/pull-down/2mA, reset active
+high/8mA/pull-down, reset sleep low/2mA/no bias). Keep the original
+legacy GPIO descriptor flag zero; the target reset pinctrl driver
+uses physical output states. The target WCD IRQ driver requests
+high-level parent interrupts. Preserve the 32 child IRQ numbers,
+1-cell legacy interrupt controller, clock source 1 using RPMH
+LN_BB_CLK2, and 9.6 MHz internal MCLK, 1.8 V mic biases, 4.8 MHz
+DMIC and 600 kHz MAD clock metadata. The reset, IRQ and clock
+provider nodes, PGD, IFD, SLIM controller and provider groups remain
+disabled. No pin selection, clock vote or firmware call has been
+enabled. No SPI, CPE, codec GPIO outputs or amplifier nodes yet.
+
+Official device/common and target Android heads remain
+e641870/ad80a6f and a9d0a04/55dd233; the earlier vendor audio
+inventory still applies. No vendor blobs or Raphael hardware
+descriptions used. The existing bridge is only a technical
+compatibility layer; full Tavil codec/machine and HAL operation
+has not been established. Next isolate the WCD codec core
+dependencies and check DSP/ASoC linkage before enabling it.
+
+Local GCC mock checked the Zippo endpoint gate (PGD and IFD
+acceptance, disabled/missing node, wrong name, address, instance,
+index or absent marker rejection). GNU make confirmed isolated
+bridge objects even with SoundWire/pinctrl flags set, transport-only
+and original Raphael directory selection. YAML, Bash syntax and
+standalone legacy/mainline binding conditional checks passed.
+Full kernel and real DTB compilation remain CI-only; dt-schema
+and on-device testing are unavailable. No boot image.

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Legacy Lenovo audio transport, deliberately inactive. */
 #include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/clock/qcom,rpmh.h>
+#include <dt-bindings/gpio/gpio.h>
 &soc {
 	/* Remote ownership: never reset this BAM or guess channel counts. */
 	zippo_slim_bam: dma-controller@17184000 {
@@ -28,7 +30,94 @@
 			#address-cells = <2>;
 			#size-cells = <0>;
 			status = "disabled";
+
+			codec@0,0 {
+				compatible = "slim217,250";
+				reg = <0 0>;
+				qcom,slim-compat-ifd;
+				status = "disabled";
+			};
+
+			codec@1,0 {
+				compatible = "slim217,250";
+				reg = <1 0>;
+				qcom,slim-compat-name = "tavil-slim-pgd";
+				qcom,cdc-slim-ifd = "tavil-slim-ifd";
+				qcom,cdc-slim-ifd-elemental-addr = [00 00 50 02 17 02];
+				interrupt-parent = <&zippo_wcd_intc>;
+				interrupts = <0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+					      16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31>;
+				qcom,wcd-rst-gpio-node = <&zippo_wcd_reset>;
+				clock-names = "wcd_clk";
+				clocks = <&zippo_wcd_clk 0>;
+
+				cdc-vdd-buck-supply = <&zippo_s4a>;
+				qcom,cdc-vdd-buck-voltage = <1800000 1800000>;
+				qcom,cdc-vdd-buck-current = <650000>;
+
+				cdc-buck-sido-supply = <&zippo_s4a>;
+				qcom,cdc-buck-sido-voltage = <1800000 1800000>;
+				qcom,cdc-buck-sido-current = <500000>;
+
+				cdc-vdd-tx-h-supply = <&zippo_s4a>;
+				qcom,cdc-vdd-tx-h-voltage = <1800000 1800000>;
+				qcom,cdc-vdd-tx-h-current = <25000>;
+
+				cdc-vdd-rx-h-supply = <&zippo_s4a>;
+				qcom,cdc-vdd-rx-h-voltage = <1800000 1800000>;
+				qcom,cdc-vdd-rx-h-current = <25000>;
+
+				cdc-vddpx-1-supply = <&zippo_s4a>;
+				qcom,cdc-vddpx-1-voltage = <1800000 1800000>;
+				qcom,cdc-vddpx-1-current = <10000>;
+
+				cdc-vdd-3v3-supply = <&zippo_bob>;
+				qcom,cdc-vdd-3v3-voltage = <3300000 3300000>;
+				qcom,cdc-vdd-3v3-current = <16800>;
+
+				qcom,cdc-static-supplies = "cdc-vdd-buck", "cdc-buck-sido",
+					"cdc-vdd-tx-h", "cdc-vdd-rx-h", "cdc-vddpx-1",
+					"cdc-vdd-3v3";
+				qcom,cdc-micbias1-mv = <1800>;
+				qcom,cdc-micbias2-mv = <1800>;
+				qcom,cdc-micbias3-mv = <1800>;
+				qcom,cdc-micbias4-mv = <1800>;
+				qcom,cdc-mclk-clk-rate = <9600000>;
+				qcom,cdc-dmic-sample-rate = <4800000>;
+				qcom,cdc-mad-dmic-rate = <600000>;
+				status = "disabled";
+			};
 		};
+	};
+
+	zippo_wcd_intc: wcd9xxx-irq {
+		compatible = "qcom,wcd9xxx-irq";
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+		interrupt-parent = <&tlmm>;
+		qcom,gpio-connect = <&tlmm 123 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&zippo_wcd_irq_default>;
+		status = "disabled";
+	};
+
+	zippo_wcd_reset: wcd-reset-pinctrl {
+		compatible = "qcom,msm-cdc-pinctrl";
+		qcom,cdc-rst-n-gpio = <&tlmm 143 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "aud_active", "aud_sleep";
+		pinctrl-0 = <&zippo_wcd_reset_active>;
+		pinctrl-1 = <&zippo_wcd_reset_sleep>;
+		status = "disabled";
+	};
+
+	zippo_wcd_clk: audio-ext-clk-lnbb {
+		compatible = "qcom,audio-ref-clk";
+		qcom,codec-ext-clk-src = <1>;
+		clock-names = "osr_clk";
+		clocks = <&rpmhcc RPMH_LN_BB_CLK2>;
+		#clock-cells = <1>;
+		status = "disabled";
 	};
 
 	audio-apr {
@@ -46,4 +135,30 @@
 
 &remoteproc_adsp {
 	status = "disabled";
+};
+
+&tlmm {
+	zippo_wcd_irq_default: zippo-wcd-irq-state {
+		pins = "gpio123";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		input-enable;
+	};
+
+	zippo_wcd_reset_sleep: zippo-wcd-reset-sleep-state {
+		pins = "gpio143";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	zippo_wcd_reset_active: zippo-wcd-reset-active-state {
+		pins = "gpio143";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-down;
+		output-high;
+	};
 };

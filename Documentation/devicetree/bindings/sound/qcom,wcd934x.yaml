@@ -22,7 +22,7 @@ properties:
     maxItems: 1
 
   interrupts:
-    maxItems: 1
+    maxItems: 32
 
   reset-gpios:
     description: GPIO spec for reset line to use
@@ -36,7 +36,7 @@ properties:
     maxItems: 1
 
   clock-names:
-    const: extclk
+    enum: [extclk, wcd_clk]
 
   vdd-buck-supply:
     description: A reference to the 1.8V buck supply
@@ -58,6 +58,140 @@ properties:
 
   vdd-micbias-supply:
     description: A reference to the micbias supply
+
+  qcom,slim-compat-name:
+    description: Downstream Tavil PGD name for the legacy SLIMbus bridge.
+    const: tavil-slim-pgd
+
+  qcom,slim-compat-ifd:
+    description: Explicit downstream interface endpoint for the SLIMbus bridge.
+    type: boolean
+
+  qcom,cdc-slim-ifd:
+    description: Downstream interface device name.
+    const: tavil-slim-ifd
+
+  qcom,cdc-slim-ifd-elemental-addr:
+    description: Legacy six-byte instance, device index, product and manufacturer address.
+    $ref: /schemas/types.yaml#/definitions/uint8-array
+    minItems: 6
+    maxItems: 6
+
+  qcom,wcd-rst-gpio-node:
+    description: Legacy codec reset pinctrl provider.
+    $ref: /schemas/types.yaml#/definitions/phandle
+
+  cdc-vdd-buck-supply:
+    description: Legacy Tavil cdc-vdd-buck regulator.
+
+  qcom,cdc-vdd-buck-voltage:
+    description: Legacy minimum and maximum regulator voltage in microvolts.
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 2
+    maxItems: 2
+
+  qcom,cdc-vdd-buck-current:
+    description: Legacy regulator load in microamps.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  cdc-buck-sido-supply:
+    description: Legacy Tavil cdc-buck-sido regulator.
+
+  qcom,cdc-buck-sido-voltage:
+    description: Legacy minimum and maximum regulator voltage in microvolts.
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 2
+    maxItems: 2
+
+  qcom,cdc-buck-sido-current:
+    description: Legacy regulator load in microamps.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  cdc-vdd-tx-h-supply:
+    description: Legacy Tavil cdc-vdd-tx-h regulator.
+
+  qcom,cdc-vdd-tx-h-voltage:
+    description: Legacy minimum and maximum regulator voltage in microvolts.
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 2
+    maxItems: 2
+
+  qcom,cdc-vdd-tx-h-current:
+    description: Legacy regulator load in microamps.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  cdc-vdd-rx-h-supply:
+    description: Legacy Tavil cdc-vdd-rx-h regulator.
+
+  qcom,cdc-vdd-rx-h-voltage:
+    description: Legacy minimum and maximum regulator voltage in microvolts.
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 2
+    maxItems: 2
+
+  qcom,cdc-vdd-rx-h-current:
+    description: Legacy regulator load in microamps.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  cdc-vddpx-1-supply:
+    description: Legacy Tavil cdc-vddpx-1 regulator.
+
+  qcom,cdc-vddpx-1-voltage:
+    description: Legacy minimum and maximum regulator voltage in microvolts.
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 2
+    maxItems: 2
+
+  qcom,cdc-vddpx-1-current:
+    description: Legacy regulator load in microamps.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  cdc-vdd-3v3-supply:
+    description: Legacy Tavil cdc-vdd-3v3 regulator.
+
+  qcom,cdc-vdd-3v3-voltage:
+    description: Legacy minimum and maximum regulator voltage in microvolts.
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 2
+    maxItems: 2
+
+  qcom,cdc-vdd-3v3-current:
+    description: Legacy regulator load in microamps.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  qcom,cdc-static-supplies:
+    description: Legacy always-voted codec supply names while the codec is powered.
+    $ref: /schemas/types.yaml#/definitions/string-array
+    minItems: 6
+    maxItems: 6
+
+  qcom,cdc-micbias1-mv:
+    description: Microphone bias 1 in millivolts.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  qcom,cdc-micbias2-mv:
+    description: Microphone bias 2 in millivolts.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  qcom,cdc-micbias3-mv:
+    description: Microphone bias 3 in millivolts.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  qcom,cdc-micbias4-mv:
+    description: Microphone bias 4 in millivolts.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  qcom,cdc-mclk-clk-rate:
+    description: Codec master clock rate in Hz.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  qcom,cdc-dmic-sample-rate:
+    description: Digital microphone sample clock rate in Hz.
+    $ref: /schemas/types.yaml#/definitions/uint32
+
+  qcom,cdc-mad-dmic-rate:
+    description: MAD digital microphone clock rate in Hz.
+    $ref: /schemas/types.yaml#/definitions/uint32
 
   qcom,micbias1-microvolt:
     description: micbias1 voltage
@@ -155,45 +289,95 @@ allOf:
   - $ref: dai-common.yaml#
   - if:
       required:
-        - slim-ifc-dev
+        - qcom,slim-compat-name
     then:
+      properties:
+        clock-names:
+          const: wcd_clk
+        interrupts:
+          minItems: 32
+        slim-ifc-dev: false
+        qcom,slim-compat-ifd: false
       required:
-        - reset-gpios
-        - slim-ifc-dev
-        - interrupt-controller
-        - clock-frequency
-        - clock-output-names
-        - qcom,micbias1-microvolt
-        - qcom,micbias2-microvolt
-        - qcom,micbias3-microvolt
-        - qcom,micbias4-microvolt
-        - "#interrupt-cells"
-        - "#clock-cells"
-        - "#sound-dai-cells"
-        - "#address-cells"
-        - "#size-cells"
-      oneOf:
-        - required:
-            - interrupts-extended
-        - required:
-            - interrupts
+        - qcom,cdc-slim-ifd
+        - qcom,cdc-slim-ifd-elemental-addr
+        - qcom,wcd-rst-gpio-node
+        - interrupts
+        - clocks
+        - clock-names
+        - cdc-vdd-buck-supply
+        - qcom,cdc-vdd-buck-voltage
+        - qcom,cdc-vdd-buck-current
+        - cdc-buck-sido-supply
+        - qcom,cdc-buck-sido-voltage
+        - qcom,cdc-buck-sido-current
+        - cdc-vdd-tx-h-supply
+        - qcom,cdc-vdd-tx-h-voltage
+        - qcom,cdc-vdd-tx-h-current
+        - cdc-vdd-rx-h-supply
+        - qcom,cdc-vdd-rx-h-voltage
+        - qcom,cdc-vdd-rx-h-current
+        - cdc-vddpx-1-supply
+        - qcom,cdc-vddpx-1-voltage
+        - qcom,cdc-vddpx-1-current
+        - cdc-vdd-3v3-supply
+        - qcom,cdc-vdd-3v3-voltage
+        - qcom,cdc-vdd-3v3-current
+        - qcom,cdc-static-supplies
+        - qcom,cdc-micbias1-mv
+        - qcom,cdc-micbias2-mv
+        - qcom,cdc-micbias3-mv
+        - qcom,cdc-micbias4-mv
+        - qcom,cdc-mclk-clk-rate
+        - qcom,cdc-dmic-sample-rate
+        - qcom,cdc-mad-dmic-rate
     else:
       properties:
-        reset-gpios: false
-        slim-ifc-dev: false
-        interrupts: false
-        interrupt-controller: false
-        clock-frequency: false
-        clock-output-names: false
-        qcom,micbias1-microvolt: false
-        qcom,micbias2-microvolt: false
-        qcom,micbias3-microvolt: false
-        qcom,micbias4-microvolt: false
-        "#interrupt-cells": false
-        "#clock-cells": false
-        "#sound-dai-cells": false
-        "#address-cells": false
-        "#size-cells": false
+        clock-names:
+          const: extclk
+        interrupts:
+          maxItems: 1
+      if:
+        required:
+          - slim-ifc-dev
+      then:
+        required:
+          - reset-gpios
+          - slim-ifc-dev
+          - interrupt-controller
+          - clock-frequency
+          - clock-output-names
+          - qcom,micbias1-microvolt
+          - qcom,micbias2-microvolt
+          - qcom,micbias3-microvolt
+          - qcom,micbias4-microvolt
+          - "#interrupt-cells"
+          - "#clock-cells"
+          - "#sound-dai-cells"
+          - "#address-cells"
+          - "#size-cells"
+        oneOf:
+          - required:
+              - interrupts-extended
+          - required:
+              - interrupts
+      else:
+        properties:
+          reset-gpios: false
+          slim-ifc-dev: false
+          interrupts: false
+          interrupt-controller: false
+          clock-frequency: false
+          clock-output-names: false
+          qcom,micbias1-microvolt: false
+          qcom,micbias2-microvolt: false
+          qcom,micbias3-microvolt: false
+          qcom,micbias4-microvolt: false
+          "#interrupt-cells": false
+          "#clock-cells": false
+          "#sound-dai-cells": false
+          "#address-cells": false
+          "#size-cells": false
 
 additionalProperties: false
 

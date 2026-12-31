@@ -1,3 +1,9 @@
+# Zippo needs only the client API bridge, not the Raphael BTFM or codec
+# pinctrl/SoundWire objects (some flags can come from the parent kernel).
+ifeq ($(CONFIG_ZIPPO_AUDIO_SLIM_COMPAT), y)
+obj-y += slim_compat_dlkm.o
+slim_compat_dlkm-y := slim_compat_ds.o slim_compat_up.o
+else
 # We can build either as part of a standalone Kernel build or as
 # an external module.  Determine which mechanism is being used
 ifeq ($(MODNAME),)
@@ -248,3 +254,5 @@ swr_ctrl_dlkm-y := $(SWR_CTRL_OBJS)
 
 obj-$(CONFIG_WCD_SPI_AC) += wcd_spi_acc_ctl_dlkm.o
 wcd_spi_acc_ctl_dlkm-y := $(WCD_SPI_ACC_CTL_OBJS)
+
+endif

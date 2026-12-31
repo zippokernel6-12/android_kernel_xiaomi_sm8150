@@ -105,6 +105,8 @@ subdir-ccflags-y += -Wno-error
 
 ifneq ($(CONFIG_ZIPPO_AUDIO_TRANSPORT), y)
 obj-y += soc/
+else
+obj-$(CONFIG_ZIPPO_AUDIO_SLIM_COMPAT) += soc/
 endif
 obj-y += dsp/
 obj-y += ipc/

@@ -182,6 +182,20 @@ static int rslim_probe(struct slim_device *sdev)
 
 	of_property_read_string(sdev->dev.of_node, "qcom,slim-compat-name",
 				&name);
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+	/* Do not claim an unrelated device or an unapproved endpoint. */
+	if (!of_device_is_available(sdev->dev.of_node) ||
+	    sdev->e_addr.manf_id != 0x217 ||
+	    sdev->e_addr.prod_code != 0x250 ||
+	    sdev->e_addr.instance != 0 ||
+	    (sdev->e_addr.dev_index == 1 &&
+	     (!name || strcmp(name, "tavil-slim-pgd"))) ||
+	    (sdev->e_addr.dev_index == 0 &&
+	     (name || !of_property_read_bool(sdev->dev.of_node,
+					     "qcom,slim-compat-ifd"))) ||
+	    sdev->e_addr.dev_index > 1)
+		return -ENODEV;
+#endif
 	rslim_eaddr_to_bytes(&sdev->e_addr, e);
 	dev_info(&sdev->dev, "slim-compat: %s (%04x:%04x idx %u)\n",
 		 name ? name : "interface", sdev->e_addr.manf_id,
@@ -205,7 +219,9 @@ static int rslim_device_status(struct slim_device *sdev,
 static const struct of_device_id rslim_of_match[] = {
 	/* WCD9340/WCD9341 (tavil): PGD and interface device */
 	{ .compatible = "slim217,250" },
+#ifndef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
 	{ .compatible = "slim217,220" },	/* WCN399x Bluetooth (btfmslim) */
+#endif
 	{ }
 };
 MODULE_DEVICE_TABLE(of, rslim_of_match);

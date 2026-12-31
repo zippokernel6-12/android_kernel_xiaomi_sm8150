@@ -9,6 +9,7 @@ on:
       - 'sound/soc/qcom/Kconfig'
       - 'techpack/audio/**'
       - 'Documentation/devicetree/bindings/slimbus/qcom,slim-ngd.yaml'
+      - 'Documentation/devicetree/bindings/sound/qcom,wcd934x.yaml'
       - 'arch/arm64/boot/dts/**'
       - 'arch/arm64/boot/Makefile'
       - 'scripts/zippo/check_reserved_memory.py'
@@ -168,7 +169,8 @@ jobs:
         run: |
           set -euo pipefail
           grep -Fx CONFIG_ZIPPO_AUDIO_TRANSPORT=y out/.config
-          for option in RAPHAEL_AUDIO_TECHPACK QCOM_APR; do
+          grep -Fx CONFIG_ZIPPO_AUDIO_SLIM_COMPAT=y out/.config
+          for option in RAPHAEL_AUDIO_TECHPACK QCOM_APR MFD_WCD934X SND_SOC_WCD934X; do
             ! grep -Eq "^CONFIG_${option}=[ym]$" out/.config || exit 1
           done
           for obj in ipc/apr ipc/apr_v2 ipc/apr_tal_rpmsg dsp/audio_notifier dsp/audio_ssr dsp/adsp-loader; do
@@ -176,6 +178,10 @@ jobs:
           done
           test ! -e out/techpack/audio/dsp/q6core.o
           test ! -e out/techpack/audio/asoc/built-in.a
+          test -s out/techpack/audio/soc/slim_compat_ds.o
+          test -s out/techpack/audio/soc/slim_compat_up.o
+          test ! -e out/techpack/audio/soc/btfm_slim.o
+          test ! -e out/techpack/audio/soc/pinctrl-wcd.o
           for obj in drivers/slimbus/qcom-ngd-ctrl drivers/dma/of-dma drivers/dma/qcom/bam_dma; do
             test -s "out/$obj.o"
           done

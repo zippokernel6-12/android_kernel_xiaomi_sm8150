@@ -16,6 +16,7 @@ on:
       - 'drivers/dma/qcom/bam_dma.c'
       - 'include/linux/of_dma.h'
       - 'Documentation/devicetree/bindings/slimbus/qcom,slim-ngd.yaml'
+      - 'Documentation/devicetree/bindings/sound/qcom,wcd934x.yaml'
       - 'include/linux/netlink.h'
       - 'include/uapi/linux/goodix_fp.h'
       - 'net/netlink/**'
@@ -40,6 +41,7 @@ jobs:
       - name: Build isolated Zippo audio transport through Kbuild
         run: |
           grep -Fx CONFIG_ZIPPO_AUDIO_TRANSPORT=y out/.config
+          grep -Fx CONFIG_ZIPPO_AUDIO_SLIM_COMPAT=y out/.config
           make O=out ARCH=arm64 LLVM=1 -j2 techpack/audio/
       - name: Build NGD and BAM DMA transport objects
         run: |

@@ -202,7 +202,7 @@ static void of_register_slim_devices(struct slim_controller *ctrl)
 	if (!ctrl->dev->of_node)
 		return;
 
-	for_each_child_of_node(ctrl->dev->of_node, node) {
+	for_each_available_child_of_node(ctrl->dev->of_node, node) {
 		struct slim_device *sbdev;
 		struct slim_eaddr e_addr;
 		const char *compat = NULL;

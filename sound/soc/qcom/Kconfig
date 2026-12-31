@@ -266,4 +266,12 @@ config ZIPPO_AUDIO_TRANSPORT
 	  This is an experimental transport profile, not an audio card.
 	  The Zippo device tree keeps its hardware inactive.
 
+config ZIPPO_AUDIO_SLIM_COMPAT
+	bool "Legacy Tavil SLIMbus client bridge for Zippo"
+	depends on ZIPPO_AUDIO_TRANSPORT && SLIMBUS=y && MFD_WCD934X=n
+	help
+	  Build the downstream SLIMbus client API on top of the upstream
+	  NGD controller. This does not select the codec or machine driver.
+	  Only explicitly described Tavil endpoints may bind on Zippo.
+
 endif #SND_SOC_QCOM

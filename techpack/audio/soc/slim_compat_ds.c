@@ -17,6 +17,7 @@
 #include <linux/list.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/pm.h>
 #include <linux/slab.h>
 #include <linux/slimbus/slimbus.h>
@@ -192,6 +193,16 @@ static void dslim_dev_release(struct device *dev)
 {
 }
 
+/* The PGD is bridge-owned; the codec driver owns its separate IFD. */
+static void dslim_allocated_release(struct device *dev)
+{
+	struct slim_device *sb = to_slim_device(dev);
+
+	of_node_put(dev->of_node);
+	kfree_const(sb->name);
+	kfree(sb);
+}
+
 /*
  * System sleep for the bound msm-5.4 driver. msm-5.4's SLIMbus bus type
  * called slim_driver.suspend/resume from its system sleep callbacks; the
@@ -285,6 +296,11 @@ int dslim_up_probe(void *up, struct device *up_dev, void *up_ctrl,
 	}
 
 	sb->name = kstrdup_const(name, GFP_KERNEL);
+	if (!sb->name) {
+		mutex_unlock(&dslim_lock);
+		ret = -ENOMEM;
+		goto err_free;
+	}
 	memcpy(sb->e_addr, e_addr, sizeof(sb->e_addr));
 	sb->ctrl = &c->ctrl;
 	sb->compat_up = up;
@@ -292,15 +308,17 @@ int dslim_up_probe(void *up, struct device *up_dev, void *up_ctrl,
 
 	device_initialize(&sb->dev);
 	sb->dev.parent = up_dev;
-	sb->dev.of_node = up_dev->of_node;
-	sb->dev.release = dslim_dev_release;
+	sb->dev.of_node = of_node_get(up_dev->of_node);
+	sb->dev.release = dslim_allocated_release;
 	sb->dev.type = &dslim_dev_type;
-	dev_set_name(&sb->dev, "%s", name);
-	ret = device_add(&sb->dev);
+	ret = dev_set_name(&sb->dev, "%s", name);
+	if (!ret)
+		ret = device_add(&sb->dev);
 	if (ret) {
 		mutex_unlock(&dslim_lock);
 		put_device(&sb->dev);
-		goto err_free;
+		kfree(d);
+		return ret;
 	}
 
 	d->sb = sb;
@@ -340,8 +358,6 @@ void dslim_up_remove(void *up)
 	d->sb->dev.driver = NULL;	/* never bound through the driver core */
 	device_del(&d->sb->dev);
 	put_device(&d->sb->dev);
-	kfree_const(d->sb->name);
-	kfree(d->sb);
 	kfree(d);
 }
 

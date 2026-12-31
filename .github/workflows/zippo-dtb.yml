@@ -238,6 +238,61 @@ jobs:
           for prop in num-channels qcom,num-ees clocks iommus; do
             if fdtget "$dtb" "$bam" "$prop" >/dev/null 2>&1; then exit 1; fi
           done
+      - name: Verify inactive Tavil codec topology and legacy supply demands
+        shell: bash
+        run: |
+          set -euo pipefail
+          dtb=out/zippo/zippo.dtb
+          bus=/soc/slim-ngd@171c0000/slim@1
+          pgd="$bus/codec@1,0"
+          ifd="$bus/codec@0,0"
+          irq=/soc/wcd9xxx-irq
+          reset=/soc/wcd-reset-pinctrl
+          clk=/soc/audio-ext-clk-lnbb
+          s4=/regulator-ufs-vccq2
+          c=/soc/rsc@18200000/regulators-zippo-c
+          for node in "$bus" "$pgd" "$ifd" "$irq" "$reset" "$clk" "$s4" "$c"; do
+            test "$(fdtget -t s "$dtb" "$node" status)" = disabled
+          done
+          test "$(fdtget -t s "$dtb" "$pgd" compatible)" = slim217,250
+          test "$(fdtget -t s "$dtb" "$ifd" compatible)" = slim217,250
+          test "$(fdtget -t u "$dtb" "$pgd" reg)" = "1 0"
+          test "$(fdtget -t u "$dtb" "$ifd" reg)" = "0 0"
+          fdtget "$dtb" "$ifd" qcom,slim-compat-ifd
+          test "$(fdtget -t s "$dtb" "$pgd" qcom,slim-compat-name)" = tavil-slim-pgd
+          test "$(fdtget -t bx "$dtb" "$pgd" qcom,cdc-slim-ifd-elemental-addr)" = "0 0 50 2 17 2"
+          test "$(fdtget -t u "$dtb" "$pgd" interrupt-parent)" = "$(fdtget -t u "$dtb" "$irq" phandle)"
+          test "$(fdtget -t u "$dtb" "$pgd" interrupts)" = "$(seq -s ' ' 0 31)"
+          test "$(fdtget -t u "$dtb" "$pgd" qcom,wcd-rst-gpio-node)" = "$(fdtget -t u "$dtb" "$reset" phandle)"
+          test "$(fdtget -t u "$dtb" "$pgd" clocks)" = "$(fdtget -t u "$dtb" "$clk" phandle) 0"
+          tlmm=$(fdtget -t u "$dtb" /soc/pinctrl@3100000 phandle)
+          test "$(fdtget -t u "$dtb" "$irq" qcom,gpio-connect)" = "$tlmm 123 0"
+          test "$(fdtget -t u "$dtb" "$reset" qcom,cdc-rst-n-gpio)" = "$tlmm 143 0"
+          test "$(fdtget -t s "$dtb" "$pgd" qcom,cdc-static-supplies)" = "cdc-vdd-buck cdc-buck-sido cdc-vdd-tx-h cdc-vdd-rx-h cdc-vddpx-1 cdc-vdd-3v3"
+          s4ph=$(fdtget -t u "$dtb" "$s4" phandle)
+          bobph=$(fdtget -t u "$dtb" "$c/bob" phandle)
+          test "$(fdtget -t u "$dtb" "$pgd" cdc-vdd-buck-supply)" = "$s4ph"
+          test "$(fdtget -t u "$dtb" "$pgd" qcom,cdc-vdd-buck-voltage)" = "1800000 1800000"
+          test "$(fdtget -t u "$dtb" "$pgd" qcom,cdc-vdd-buck-current)" = 650000
+          test "$(fdtget -t u "$dtb" "$pgd" cdc-buck-sido-supply)" = "$s4ph"
+          test "$(fdtget -t u "$dtb" "$pgd" qcom,cdc-buck-sido-voltage)" = "1800000 1800000"
+          test "$(fdtget -t u "$dtb" "$pgd" qcom,cdc-buck-sido-current)" = 500000
+          test "$(fdtget -t u "$dtb" "$pgd" cdc-vdd-tx-h-supply)" = "$s4ph"
+          test "$(fdtget -t u "$dtb" "$pgd" qcom,cdc-vdd-tx-h-voltage)" = "1800000 1800000"
+          test "$(fdtget -t u "$dtb" "$pgd" qcom,cdc-vdd-tx-h-current)" = 25000
+          test "$(fdtget -t u "$dtb" "$pgd" cdc-vdd-rx-h-supply)" = "$s4ph"
+          test "$(fdtget -t u "$dtb" "$pgd" qcom,cdc-vdd-rx-h-voltage)" = "1800000 1800000"
+          test "$(fdtget -t u "$dtb" "$pgd" qcom,cdc-vdd-rx-h-current)" = 25000
+          test "$(fdtget -t u "$dtb" "$pgd" cdc-vddpx-1-supply)" = "$s4ph"
+          test "$(fdtget -t u "$dtb" "$pgd" qcom,cdc-vddpx-1-voltage)" = "1800000 1800000"
+          test "$(fdtget -t u "$dtb" "$pgd" qcom,cdc-vddpx-1-current)" = 10000
+          test "$(fdtget -t u "$dtb" "$pgd" cdc-vdd-3v3-supply)" = "$bobph"
+          test "$(fdtget -t u "$dtb" "$pgd" qcom,cdc-vdd-3v3-voltage)" = "3300000 3300000"
+          test "$(fdtget -t u "$dtb" "$pgd" qcom,cdc-vdd-3v3-current)" = 16800
+          for bias in 1 2 3 4; do
+            test "$(fdtget -t u "$dtb" "$pgd" qcom,cdc-micbias$bias-mv)" = 1800
+          done
+          test "$(fdtget -t u "$dtb" "$pgd" qcom,cdc-mclk-clk-rate)" = 9600000
       - name: Verify disabled Goodix fingerprint resources
         shell: bash
         run: |
