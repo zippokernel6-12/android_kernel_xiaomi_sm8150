@@ -63,7 +63,9 @@
 ((x >= AFE_PORT_ID_TDM_PORT_RANGE_START) && (x < AFE_PORT_ID_TDM_PORT_RANGE_END))
 
 static int msm_mi2s_get_port_id(u32 mi2s_id, int stream, u16 *port_id);
+#ifndef CONFIG_ZIPPO_AUDIO_PCM
 int msm_lpass_audio_hw_vote_req(struct snd_pcm_substream *substream, bool enable);
+#endif
 
 enum {
 	ENC_FMT_NONE,
@@ -11780,12 +11782,22 @@ static int msm_dai_q6_tdm_prepare(struct snd_pcm_substream *substream,
 
 	if (!test_bit(STATUS_PORT_STARTED, dai_data->status_mask)) {
 		if (IS_TDM_INTERFACE(index) && (IS_FRACTIONAL(sample_rate))) {
+#ifdef CONFIG_ZIPPO_AUDIO_PCM
+			/* The Lenovo PCM-only profile has no machine-owned LPASS
+			 * hardware vote provider. Reject before touching AFE clocks.
+			 */
+			dev_err(dai->dev, "%s: fractional TDM clock vote unavailable\n",
+				__func__);
+			rc = -EOPNOTSUPP;
+			goto rtn;
+#else
 			rc = msm_lpass_audio_hw_vote_req(substream, true);
 			if (rc < 0) {
 				dev_err(dai->dev, "%s: fail to enable audio hw clk 0x%x\n",
 					__func__, dai->id);
 				goto rtn;
 			}
+#endif
 		}
 
 		if (msm_dai_q6_get_tdm_clk_ref(group_idx) == 0) {
@@ -11846,8 +11858,10 @@ static int msm_dai_q6_tdm_prepare(struct snd_pcm_substream *substream,
 				msm_dai_q6_tdm_set_clk(dai_data,
 					dai->id, false);
 			}
+#ifndef CONFIG_ZIPPO_AUDIO_PCM
 			if (IS_TDM_INTERFACE(index) && (IS_FRACTIONAL(sample_rate)))
 				msm_lpass_audio_hw_vote_req(substream, false);
+#endif
 
 			dev_err(dai->dev, "%s: fail to open AFE port 0x%x\n",
 				__func__, dai->id);
@@ -11878,10 +11892,12 @@ static void msm_dai_q6_tdm_shutdown(struct snd_pcm_substream *substream,
 	int group_idx = 0;
 	atomic_t *group_ref = NULL;
 	int intf_idx =  PORT_ID_TO_INTF_IDX(dai->id);
+#ifndef CONFIG_ZIPPO_AUDIO_PCM
 	struct snd_soc_pcm_runtime *rtd = substream->private_data;
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	int index = cpu_dai->id;
 	int sample_rate = dai_data->rate;
+#endif
 
 	group_idx = msm_dai_q6_get_group_idx(dai->id);
 	if (group_idx < 0) {
@@ -11938,8 +11954,10 @@ static void msm_dai_q6_tdm_shutdown(struct snd_pcm_substream *substream,
 
 	}
 
+#ifndef CONFIG_ZIPPO_AUDIO_PCM
 	if (IS_TDM_INTERFACE(index) && (IS_FRACTIONAL(sample_rate)))
 		msm_lpass_audio_hw_vote_req(substream, false);
+#endif
 
 	mutex_unlock(&tdm_mutex);
 }

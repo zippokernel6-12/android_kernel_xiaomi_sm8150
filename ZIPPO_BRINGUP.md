@@ -1250,3 +1250,39 @@ optional processing objects, and all 17 inactive logical DT nodes.
 Only CI performs the actual ARM64 compile/link and DTB verification.
 Android fork heads remain a9d0a04/55dd233; no Android or vendor blob
 changes, hardware test or flash image.
+
+### PCM-only LPASS clock-vote link repair
+
+At 7dd2871f9143894b745d0a78a090c19c9fc95eab, DTB
+(52989109392) and Kbuild (52989109427) succeeded. Image
+(52989109331) compiled the sources but lld failed during the
+.tmp_vmlinux1 link: three references from msm_dai_q6_tdm_prepare()
+and msm_dai_q6_tdm_shutdown() to msm_lpass_audio_hw_vote_req().
+
+The target's msm-common.c provides that newer helper using
+snd_soc_card_get_drvdata() as struct msm_asoc_mach_data, a machine
+clock and a vote count. The isolated Zippo PCM profile deliberately
+does not include msm-common.o or a machine driver. The pinned Lenovo
+5ec6f5cefe75eb3983a8413cb63a2718f64f4c20 msm-dai-q6-v2.c
+has no such fractional LPASS vote in TDM prepare or shutdown. This
+does not establish that the newer machine-owned clock is present
+or dispensable on Zippo. Do not select the machine object, guess a
+clock, or provide a successful no-op vote.
+
+For CONFIG_ZIPPO_AUDIO_PCM only, reject the inherited fractional
+TDM path that requires this vote with EOPNOTSUPP before AFE clock,
+paired RX, group or port start. Do not issue release calls for a
+vote the profile cannot acquire; exclude their unused declaration
+and shutdown locals. Other sample-rate paths and the non-Zippo
+source behavior are unchanged. This restriction is a conservative
+bring-up decision, not a conclusion that Lenovo hardware lacks
+fractional TDM support. Kbuild checks the actual object for the
+absence of the unresolved machine symbol and excluded machine
+objects before the full Image link; Image independently asserts it.
+No audio DT node, regulator, physical route, Android tree or
+hardware state is changed. Host preprocessing of the complete TDM prepare and shutdown bodies
+is byte-identical for non-Zippo, and Zippo has no vote references.
+Extracted C mocks pass twelve fractional-rate/capture/playback
+rejections with no AFE operation, two ordinary 48 kHz paths and the
+inherited non-TDM path. Workflow YAML and Bash blocks parse.
+Full ARM64 link and active audio validation remain pending.

@@ -47,6 +47,20 @@ jobs:
           grep -Fx CONFIG_ZIPPO_AUDIO_PCM=y out/.config
           grep -Fx CONFIG_SND_SOC_COMPRESS=y out/.config
           make O=out ARCH=arm64 LLVM=1 -j2 techpack/audio/
+      - name: Check PCM object without machine-private LPASS dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          obj=out/techpack/audio/asoc/msm-dai-q6-v2.o
+          test -s "$obj"
+          llvm-nm --undefined-only "$obj" > out/zippo-dai-q6-undefined.txt
+          if grep -w msm_lpass_audio_hw_vote_req out/zippo-dai-q6-undefined.txt; then
+            echo "Unexpected machine-card LPASS vote dependency"
+            exit 1
+          fi
+          for obj in msm-common sm8150 machine_815x_init machine_dlkm; do
+            test ! -e "out/techpack/audio/asoc/$obj.o"
+          done
       - name: Build NGD and BAM DMA transport objects
         run: |
           grep -Fx CONFIG_SLIM_QCOM_NGD_CTRL=y out/.config
@@ -60,4 +74,5 @@ jobs:
           name: zippo-kbuild-experimental-not-for-flashing
           path: |
             out/.config
+            out/zippo-dai-q6-undefined.txt
             out/arch/arm64/boot/dts/qcom/sm8150-lenovo-zippo.dtb

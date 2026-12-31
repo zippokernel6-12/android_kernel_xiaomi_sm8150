@@ -204,6 +204,11 @@ jobs:
             test ! -e "out/techpack/audio/asoc/$obj.o"
           done
           test ! -e out/techpack/audio/asoc/machine_dlkm.o
+          llvm-nm --undefined-only out/techpack/audio/asoc/msm-dai-q6-v2.o > out/zippo-dai-q6-undefined.txt
+          if grep -w msm_lpass_audio_hw_vote_req out/zippo-dai-q6-undefined.txt; then
+            echo "Unexpected machine-card LPASS vote dependency"
+            exit 1
+          fi
           test -s out/techpack/audio/soc/slim_compat_ds.o
           test -s out/techpack/audio/soc/slim_compat_up.o
           test ! -e out/techpack/audio/soc/btfm_slim.o
