@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Legacy Lenovo audio transport, deliberately inactive. */
+&soc {
+	audio-apr {
+		compatible = "qcom,msm-audio-apr";
+		qcom,subsys-name = "apr_adsp";
+		status = "disabled";
+	};
+
+	adsp-loader {
+		compatible = "qcom,adsp-loader";
+		qcom,adsp-state = <0>;
+		status = "disabled";
+	};
+};
+
+&remoteproc_adsp {
+	status = "disabled";
+};

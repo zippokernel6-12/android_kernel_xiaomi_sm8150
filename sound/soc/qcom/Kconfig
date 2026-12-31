@@ -256,4 +256,14 @@ config RAPHAEL_WCD_DSP
 	  Build the WCD934x SPI transport and the GLINK interface used by
 	  the vendor Sound Trigger HAL on raphael.
 
+config ZIPPO_AUDIO_TRANSPORT
+	bool "Legacy Qualcomm APR transport for Lenovo Zippo"
+	depends on ARCH_QCOM && SND_SOC && RPMSG && QCOM_RPROC_COMMON
+	depends on QCOM_Q6V5_PAS && QCOM_SUBSYS_COMPAT
+	depends on !RAPHAEL_AUDIO_TECHPACK && QCOM_APR=n
+	help
+	  Build the legacy APR/RPMSG, SSR notifier and ADSP loader only.
+	  This is an experimental transport profile, not an audio card.
+	  The Zippo device tree keeps its hardware inactive.
+
 endif #SND_SOC_QCOM

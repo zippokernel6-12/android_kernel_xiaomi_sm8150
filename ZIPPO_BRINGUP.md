@@ -878,3 +878,57 @@ at 0a3987cd7ed6173a; no new interface diff relevant to this package.
 Panel pairing, fitted controller, rail input topology, interrupt
 polarity, firmware identification, gesture and suspend behavior
 remain unverified. No board activation or boot image.
+
+### Inactive legacy audio transport
+
+Pinned official Lenovo kernel 5ec6f5cefe75eb3983a8413cb63a2718f64f4c20:
+the zippo sm8150-audio-overlay.dtsi enables WCD934x (Tavil) and
+disables WCD9360; the common overlay supplies the analog microphone,
+bias and QUAT MI2S topology. techpack/audio/config/lenovo/zippo.conf
+selects TFA9874 without the Raphael/Davi board flags. The old
+sm8150auto.conf selects APRv2 RPMSG, SSR, notifier, PDR and ADSP loader.
+The old msm-audio-lpass.dtsi declares qcom,msm-audio-apr with
+qcom,subsys-name = apr_adsp and qcom,adsp-loader with qcom,adsp-state = 0.
+The existing 6.12 shared legacy transport maps the upstream GLINK
+lpass label to adsp and matches apr_audio_svc.
+
+Build only APRv2/RPMSG, SSR/notifier and ADSP loader for Zippo,
+with a separate configuration/header and no Raphael board flags.
+Require existing remoteproc/subsystem compatibility and exclude the
+mainline APR driver. Do not select PDR (service locator not ported),
+QDSP6 PCM/ION, machine card, codecs or amplifier yet. Keep both
+legacy platform nodes and the ADSP remoteproc disabled. The APR
+platform probe is required before registering its RPMSG driver.
+Fix a legacy apr_tal_open bug: wait_event_timeout returns a positive
+remaining duration on success, which must not be interpreted as
+an error after installing the callback. Channel lifetime and SSR
+behavior still need runtime validation.
+
+The Lenovo SLIM controller at 0x171c0000 and BAM at 0x17184000 use
+legacy discovery of the message pipe indices from live registers.
+The target already selects the NGD and BAM drivers; do not guess
+pipe indices or add provider nodes yet. Audio ION/SMMU stream 0x1b21,
+WCD934x S4A/BOB rails, cpe_9340 firmware and TFA9874 sequencing need
+separate verified translations. No additional regulator vote or
+firmware request is enabled.
+
+Official device/common heads e641870ae711cc18/ad80a6f5272d843c:
+common init/init.target.rc lists the legacy audio module stack;
+common.mk selects audio 6.0 and soundtrigger 2.3. Lenovo proprietary
+file lists and TheMuppets vendor makefile metadata identify the
+prebuilt audio.primary.msmnile, mono.cnt, tfa98xx.cnt, and ACDB data.
+No vendor blobs were read. The target Android heads a9d0a04/55dd233
+are unchanged. Raphael audio HAL 7841978f044a9ef4 and ST HAL
+3ba82fdbf88862bd show extern declaration fixes for -fno-common;
+there is no confirmed analogous linker error in the Lenovo package,
+so no HAL change is justified. No Raphael hardware data imported.
+
+CI checks the inactive DT nodes and builds the isolated transport
+with Kbuild and the full Image. No ALSA card, audio routing,
+sound trigger, hardware activation or boot image is claimed.
+Local checks: GNU make evaluated the Zippo profile to only dsp/ and
+ipc/, resolving the six expected objects; the Raphael profile retained
+its existing four directories. The extracted APR open routine passed
+mock tests for invalid parameters, timeout, successful positive waits
+and an existing handle. All three workflow YAML files and Bash run
+blocks parsed successfully. Full ARM64 compilation/link is CI-only.

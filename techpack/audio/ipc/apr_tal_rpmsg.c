@@ -146,6 +146,8 @@ struct apr_svc_ch_dev *apr_tal_open(uint32_t clnt, uint32_t dest, uint32_t dl,
 			rc = -ETIMEDOUT;
 			goto unlock;
 		}
+		/* A positive remaining timeout means the channel connected. */
+		rc = 0;
 	}
 
 	pr_debug("%s: Channel connected, returning handle :%pK\n",

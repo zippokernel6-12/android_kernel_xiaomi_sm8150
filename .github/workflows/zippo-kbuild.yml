@@ -4,6 +4,9 @@ on:
     branches: [lineage-24.0-6.12]
     paths:
       - 'arch/arm64/configs/zippo_android_defconfig'
+      - 'Kbuild'
+      - 'sound/soc/qcom/Kconfig'
+      - 'techpack/audio/**'
       - 'arch/arm64/boot/dts/**'
       - '.github/workflows/zippo-kbuild.yml'
       - 'drivers/input/fingerprint/**'
@@ -29,6 +32,10 @@ jobs:
         run: make O=out ARCH=arm64 LLVM=1 -j2 qcom/sm8150-lenovo-zippo.dtb
       - name: Build Goodix control, Netlink and RMI4 transport objects
         run: make O=out ARCH=arm64 LLVM=1 -j2 drivers/input/fingerprint/goodix_fp_platform.o net/netlink/af_netlink.o drivers/input/rmi4/rmi_i2c.o
+      - name: Build isolated Zippo audio transport through Kbuild
+        run: |
+          grep -Fx CONFIG_ZIPPO_AUDIO_TRANSPORT=y out/.config
+          make O=out ARCH=arm64 LLVM=1 -j2 techpack/audio/
       - name: Preserve diagnostics
         if: always()
         uses: actions/upload-artifact@v4

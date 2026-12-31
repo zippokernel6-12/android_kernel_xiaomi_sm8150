@@ -1,4 +1,7 @@
 # auto-detect subdirs
+ifeq ($(CONFIG_ZIPPO_AUDIO_TRANSPORT), y)
+include $(srctree)/techpack/audio/config/zippo612transport.conf
+else
 ifeq ($(CONFIG_RAPHAEL_AUDIO_TECHPACK), y)
 include $(srctree)/techpack/audio/config/raphael612auto.conf
 endif
@@ -34,6 +37,7 @@ ifeq ($(CONFIG_ARCH_SM6150), y)
 include $(srctree)/techpack/audio/config/sm6150auto.conf
 endif
 endif
+endif
 # Use USERINCLUDE when you must reference the UAPI directories only.
 USERINCLUDE     += \
                 -I$(srctree)/techpack/audio/include/uapi/audio
@@ -47,6 +51,10 @@ LINUXINCLUDE    += \
                 -I$(srctree)/techpack/audio/include \
                 -I$(srctree)/techpack/audio/compat/include
 
+ifeq ($(CONFIG_ZIPPO_AUDIO_TRANSPORT), y)
+LINUXINCLUDE    += \
+                -include $(srctree)/techpack/audio/config/zippo612transport.h
+else
 ifeq ($(CONFIG_RAPHAEL_AUDIO_TECHPACK), y)
 LINUXINCLUDE    += \
                 -include $(srctree)/techpack/audio/config/raphael612autoconf.h
@@ -91,10 +99,15 @@ ifeq ($(CONFIG_ARCH_SM6150), y)
 LINUXINCLUDE    += \
                 -include $(srctree)/techpack/audio/config/sm6150autoconf.h
 endif
+endif
 # the msm-5.4 code builds with warnings on 6.12's compilers
 subdir-ccflags-y += -Wno-error
 
+ifneq ($(CONFIG_ZIPPO_AUDIO_TRANSPORT), y)
 obj-y += soc/
+endif
 obj-y += dsp/
 obj-y += ipc/
+ifneq ($(CONFIG_ZIPPO_AUDIO_TRANSPORT), y)
 obj-y += asoc/
+endif

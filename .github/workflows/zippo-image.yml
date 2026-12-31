@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/zippo-image.yml'
       - 'arch/arm64/configs/zippo_android_defconfig'
+      - 'Kbuild'
+      - 'sound/soc/qcom/Kconfig'
+      - 'techpack/audio/**'
       - 'arch/arm64/boot/dts/**'
       - 'arch/arm64/boot/Makefile'
       - 'scripts/zippo/check_reserved_memory.py'
@@ -159,6 +162,19 @@ jobs:
         run: |
           set -o pipefail
           make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" Image 2>&1 | tee out/image-build.log
+      - name: Verify isolated audio transport objects
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Fx CONFIG_ZIPPO_AUDIO_TRANSPORT=y out/.config
+          for option in RAPHAEL_AUDIO_TECHPACK QCOM_APR; do
+            ! grep -Eq "^CONFIG_${option}=[ym]$" out/.config || exit 1
+          done
+          for obj in ipc/apr ipc/apr_v2 ipc/apr_tal_rpmsg dsp/audio_notifier dsp/audio_ssr dsp/adsp-loader; do
+            test -s "out/techpack/audio/$obj.o"
+          done
+          test ! -e out/techpack/audio/dsp/q6core.o
+          test ! -e out/techpack/audio/asoc/built-in.a
       - name: Verify experimental artifacts and record provenance
         shell: bash
         run: |

@@ -200,6 +200,18 @@ jobs:
           while IFS= read -r child; do
             test "$(fdtget -t s "$dtb" "$bus/$child" status)" = disabled
           done < <(fdtget -l "$dtb" "$bus")
+      - name: Verify inactive legacy audio transport
+        shell: bash
+        run: |
+          set -euo pipefail
+          dtb=out/zippo/zippo.dtb
+          for node in audio-apr adsp-loader remoteproc@17300000; do
+            test "$(fdtget -t s "$dtb" "/soc/$node" status)" = disabled
+          done
+          test "$(fdtget -t s "$dtb" /soc/audio-apr compatible)" = qcom,msm-audio-apr
+          test "$(fdtget -t s "$dtb" /soc/audio-apr qcom,subsys-name)" = apr_adsp
+          test "$(fdtget -t s "$dtb" /soc/adsp-loader compatible)" = qcom,adsp-loader
+          test "$(fdtget -t u "$dtb" /soc/adsp-loader qcom,adsp-state)" = 0
       - name: Verify disabled Goodix fingerprint resources
         shell: bash
         run: |
