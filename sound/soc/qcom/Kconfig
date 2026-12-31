@@ -299,4 +299,15 @@ config ZIPPO_AUDIO_TAVIL
 	  Do not select the upstream codec stack, machine, SoundWire,
 	  WCD SPI/CPE or amplifier. All Zippo audio nodes stay disabled.
 
+config ZIPPO_AUDIO_PCM
+	bool "Legacy QDSP6 ASoC PCM platform for Lenovo Zippo"
+	depends on ZIPPO_AUDIO_TAVIL && SND_SOC=y
+	select SND_SOC_COMPRESS
+	help
+	  Build the downstream PCM, compressed audio, frontend DAI and
+	  routing platform with the stub codec and QTI postprocessing.
+	  Do not select a machine card or physical backend topology.
+	  Initialization requires the available Zippo APR/ION and routing
+	  nodes; the Zippo device tree keeps all of them disabled.
+
 endif #SND_SOC_QCOM

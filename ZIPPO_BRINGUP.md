@@ -1204,3 +1204,49 @@ logs show the compiler reached all Tavil object sources in Kbuild;
 neither failed build reached a successful final link. This repair
 requires new ARM64 Kbuild/Image CI; no new driver selection,
 hardware activation, DT changes, Android changes or boot image.
+
+### Inactive legacy ASoC PCM platform and logical frontends
+
+The generic MBHC fix c8f59bb0e04218864c7f5618e548062445634019
+passed Image #39 (52981185443), Kbuild #33 (52981185441) and DTB
+#53 (52981185466). The pinned official Lenovo kernel
+5ec6f5cefe75eb3983a8413cb63a2718f64f4c20 selects QDSP6V2, hostless
+PCM, MSM stub and QTI PP in techpack/audio/config/sm8150auto.conf.
+Its arch/arm64/boot/dts/qcom/msm-audio-lpass.dtsi defines the
+logical PCM, routing, voice, compressed, loopback and stub endpoints.
+The common and Zippo sm8150-audio-overlay.dtsi files do not override
+these logical nodes. Copy 17 matching logical devices and their
+properties (PCM IDs 0/1/2, regular/ultra latency, low-latency
+loopback and destroy-cvd) with explicit disabled status. Do not copy
+the separate unmatched msm-compr-dsp node or any physical DAI
+backend, GPIO, clock, supply or amplifier mapping.
+
+ZIPPO_AUDIO_PCM requires the built-in Tavil profile and ALSA SoC
+and selects ALSA compressed support. Build exactly the 21 existing
+legacy platform source objects including QTI PP, plus the existing
+stub codec. Scope the SM8150 C flag to the ASoC platform objects
+for the FE/routing definitions; do not export the SM8150 machine
+Kbuild flag. No machine, amplifier, SoundWire, Dolby/DTS or optional
+routing hwdep processing is selected. Raphael selection is unchanged.
+The stub codec advertises capabilities, not a physical audio output.
+
+Routing initialization registers calibration and AFE callbacks even
+before a platform probe. Reuse the Q6 APR/ION availability gate and
+require an available routing node before running Zippo's platform
+initialization. With the current DTB this skips the entire platform
+init. This is not a Q6 runtime-readiness or error-unwind mechanism;
+the inherited active init sequence, calibration callbacks, SSR,
+PCM memory and routing lifetimes must be validated before enabling
+the nodes, together with the actual board backends and machine card.
+No new physical hardware is enabled.
+
+Local make evaluation selected exactly 21 platform objects and the
+stub codec; Tavil-only omits the platform and the Raphael ASoC
+selection is unchanged. Host C mock tests exercised 24 combinations
+of Q6 availability and routing-node presence/status with balanced
+references. All three workflow YAML and Bash blocks parsed. CI
+checks the 21 individual objects, stub codec, excluded machine and
+optional processing objects, and all 17 inactive logical DT nodes.
+Only CI performs the actual ARM64 compile/link and DTB verification.
+Android fork heads remain a9d0a04/55dd233; no Android or vendor blob
+changes, hardware test or flash image.

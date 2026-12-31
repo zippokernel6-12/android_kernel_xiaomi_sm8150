@@ -164,7 +164,7 @@ jobs:
         run: |
           set -o pipefail
           make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" Image 2>&1 | tee out/image-build.log
-      - name: Verify isolated audio transport, QDSP6 and Tavil codec objects
+      - name: Verify isolated audio transport, QDSP6, Tavil and PCM objects
         shell: bash
         run: |
           set -euo pipefail
@@ -172,6 +172,8 @@ jobs:
           grep -Fx CONFIG_ZIPPO_AUDIO_SLIM_COMPAT=y out/.config
           grep -Fx CONFIG_ZIPPO_AUDIO_QDSP6=y out/.config
           grep -Fx CONFIG_ZIPPO_AUDIO_TAVIL=y out/.config
+          grep -Fx CONFIG_ZIPPO_AUDIO_PCM=y out/.config
+          grep -Fx CONFIG_SND_SOC_COMPRESS=y out/.config
           grep -Fx CONFIG_SND_HWDEP=y out/.config
           for option in RAPHAEL_AUDIO_TECHPACK QCOM_APR SND_SOC_QDSP6 MFD_WCD934X SND_SOC_WCD934X SND_SOC_WCD_MBHC SND_SOC_WCD_CLASSH SND_SOC_WCD9335; do
             ! grep -Eq "^CONFIG_${option}=[ym]$" out/.config || exit 1
@@ -190,11 +192,17 @@ jobs:
           for obj in wcd9xxx-rst wcd9xxx-core-init wcd9xxx-core wcd9xxx-irq wcd9xxx-slimslave wcd9xxx-utils wcd9335-regmap wcd9335-tables msm-cdc-pinctrl msm-cdc-supply wcd934x/wcd934x-regmap wcd934x/wcd934x-tables wcd9xxx-common-v2 wcd9xxx-resmgr-v2 wcd-dsp-utils wcd-dsp-mgr wcd-clsh wcdcal-hwdep wcd9xxx-soc-init audio-ext-clk-up wcd-mbhc-v2 wcd-mbhc-adc wcd934x/wcd934x wcd934x/wcd934x-dsp-cntl wcd934x/wcd934x-mbhc wcd934x/wcd934x-dsd; do
             test -s "$codecs/$obj.o"
           done
-          for obj in wcd-spi wcd_cpe_core wsa881x wcd9335 msm_stub; do
+          for obj in wcd-spi wcd_cpe_core wsa881x wcd9335; do
             test ! -e "$codecs/$obj.o"
           done
           test ! -e "$codecs/tfa98xx/built-in.a"
-          test ! -e out/techpack/audio/asoc/platform_dlkm.o
+          test -s "$codecs/msm_stub.o"
+          for obj in msm-audio-effects-q6-v2 msm-compress-q6-v2 msm-dai-fe msm-dai-q6-hdmi-v2 msm-dai-q6-v2 msm-dai-stub-v2 msm-lsm-client msm-pcm-afe-v2 msm-pcm-dtmf-v2 msm-pcm-hostless msm-pcm-host-voice-v2 msm-pcm-loopback-v2 msm-pcm-q6-noirq msm-pcm-q6-v2 msm-pcm-routing-v2 msm-pcm-voice-v2 msm-pcm-voip-v2 msm-transcode-loopback-q6-v2 platform_init msm-dai-slim msm-qti-pp-config; do
+            test -s "out/techpack/audio/asoc/$obj.o"
+          done
+          for obj in msm-common sm8150 machine_815x_init msm-ds2-dap-config msm-pcm-routing-devdep; do
+            test ! -e "out/techpack/audio/asoc/$obj.o"
+          done
           test ! -e out/techpack/audio/asoc/machine_dlkm.o
           test -s out/techpack/audio/soc/slim_compat_ds.o
           test -s out/techpack/audio/soc/slim_compat_up.o

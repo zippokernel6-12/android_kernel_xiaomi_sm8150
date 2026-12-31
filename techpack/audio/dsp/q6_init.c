@@ -14,7 +14,7 @@
  * even if their platform devices never probe. On Zippo do not run
  * them unless the board explicitly makes the APR/ION path available.
  */
-static bool __init zippo_q6_available(void)
+bool __init zippo_q6_available(void)
 {
 	struct device_node *apr, *child;
 

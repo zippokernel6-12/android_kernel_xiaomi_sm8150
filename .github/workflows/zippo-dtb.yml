@@ -219,6 +219,44 @@ jobs:
           test "$(fdtget -t x "$dtb" "$ion" iommus)" = "$smmu 1b21 0"
           test "$(fdtget -t s "$dtb" /soc/adsp-loader compatible)" = qcom,adsp-loader
           test "$(fdtget -t u "$dtb" /soc/adsp-loader qcom,adsp-state)" = 0
+      - name: Verify inactive logical audio PCM frontends
+        shell: bash
+        run: |
+          set -euo pipefail
+          dtb=out/zippo/zippo.dtb
+          check_node() {
+            local node="/soc/$1" compatible="$2"
+            test "$(fdtget -t s "$dtb" "$node" status)" = disabled
+            test "$(fdtget -t s "$dtb" "$node" compatible)" = "$compatible"
+          }
+          check_node qcom,msm-pcm qcom,msm-pcm-dsp
+          check_node qcom,msm-pcm-routing qcom,msm-pcm-routing
+          check_node qcom,msm-pcm-low-latency qcom,msm-pcm-dsp
+          check_node qcom,msm-ultra-low-latency qcom,msm-pcm-dsp
+          check_node qcom,msm-pcm-dsp-noirq qcom,msm-pcm-dsp-noirq
+          check_node qcom,msm-transcode-loopback qcom,msm-transcode-loopback
+          check_node qcom,msm-compress-dsp qcom,msm-compress-dsp
+          check_node qcom,msm-voip-dsp qcom,msm-voip-dsp
+          check_node qcom,msm-pcm-voice qcom,msm-pcm-voice
+          check_node qcom,msm-stub-codec qcom,msm-stub-codec
+          check_node qcom,msm-dai-fe qcom,msm-dai-fe
+          check_node qcom,msm-pcm-afe qcom,msm-pcm-afe
+          check_node qcom,msm-pcm-loopback qcom,msm-pcm-loopback
+          check_node qcom,msm-pcm-loopback-low-latency qcom,msm-pcm-loopback
+          check_node qcom,msm-pcm-dtmf qcom,msm-pcm-dtmf
+          check_node qcom,msm-lsm-client qcom,msm-lsm-client
+          check_node qcom,msm-pcm-hostless qcom,msm-pcm-hostless
+          test "$(fdtget -t u "$dtb" /soc/qcom,msm-pcm qcom,msm-pcm-dsp-id)" = 0
+          test "$(fdtget -t u "$dtb" /soc/qcom,msm-pcm-low-latency qcom,msm-pcm-dsp-id)" = 1
+          test "$(fdtget -t u "$dtb" /soc/qcom,msm-ultra-low-latency qcom,msm-pcm-dsp-id)" = 2
+          for node in qcom,msm-pcm-low-latency qcom,msm-ultra-low-latency qcom,msm-pcm-dsp-noirq; do
+            fdtget "$dtb" "/soc/$node" qcom,msm-pcm-low-latency >/dev/null
+            level=ultra
+            if [[ "$node" = qcom,msm-pcm-low-latency ]]; then level=regular; fi
+            test "$(fdtget -t s "$dtb" "/soc/$node" qcom,latency-level)" = "$level"
+          done
+          fdtget "$dtb" /soc/qcom,msm-pcm-voice qcom,destroy-cvd >/dev/null
+          fdtget "$dtb" /soc/qcom,msm-pcm-loopback-low-latency qcom,msm-pcm-loopback-low-latency >/dev/null
       - name: Verify inactive audio NGD and remotely controlled BAM
         shell: bash
         run: |

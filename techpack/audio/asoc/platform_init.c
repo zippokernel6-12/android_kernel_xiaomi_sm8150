@@ -7,8 +7,35 @@
 #include <linux/module.h>
 #include "platform_init.h"
 
+#ifdef CONFIG_ZIPPO_AUDIO_PCM
+#include <linux/of.h>
+#include "../dsp/q6_init.h"
+
+/* Routing init registers calibration callbacks even without a probe. */
+static bool __init zippo_platform_available(void)
+{
+	struct device_node *np;
+
+	if (!zippo_q6_available())
+		return false;
+
+	for_each_compatible_node(np, NULL, "qcom,msm-pcm-routing") {
+		if (of_device_is_available(np)) {
+			of_node_put(np);
+			return true;
+		}
+	}
+
+	return false;
+}
+#endif
+
 static int __init audio_platform_init(void)
 {
+#ifdef CONFIG_ZIPPO_AUDIO_PCM
+	if (!zippo_platform_available())
+		return 0;
+#endif
 	msm_compress_dsp_init();
 	msm_fe_dai_init();
 	msm_dai_q6_hdmi_init();

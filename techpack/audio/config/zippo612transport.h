@@ -20,6 +20,12 @@
 #define CONFIG_MSM_CDC_PINCTRL 1
 #define CONFIG_AUDIO_EXT_CLK 1
 #endif
+#ifdef CONFIG_ZIPPO_AUDIO_PCM
+#define CONFIG_SND_SOC_QDSP6V2 1
+#define CONFIG_SND_SOC_MSM_HOSTLESS_PCM 1
+#define CONFIG_SND_SOC_MSM_STUB 1
+#define CONFIG_QTI_PP 1
+#endif
 #include "../compat/include/audio_compat.h"
 
 #endif

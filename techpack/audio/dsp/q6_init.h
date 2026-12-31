@@ -5,6 +5,9 @@
 
 #ifndef __Q6_INIT_H__
 #define __Q6_INIT_H__
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+bool __init zippo_q6_available(void);
+#endif
 int adsp_err_init(void);
 int adm_init(void);
 int afe_init(void);
