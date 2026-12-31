@@ -1321,8 +1321,8 @@ static int netlink_unicast_kernel(struct sock *sk, struct sk_buff *skb,
 	return ret;
 }
 
-int netlink_unicast(struct sock *ssk, struct sk_buff *skb,
-		    u32 portid, int nonblock)
+static int __netlink_unicast(struct sock *ssk, struct sk_buff *skb,
+			     u32 portid, int nonblock, struct sock *peer)
 {
 	struct sock *sk;
 	int err;
@@ -1336,6 +1336,12 @@ retry:
 	if (IS_ERR(sk)) {
 		kfree_skb(skb);
 		return PTR_ERR(sk);
+	}
+	/* An authenticated subscriber must not be replaced by a reused portid. */
+	if (peer && sk != peer) {
+		sock_put(sk);
+		kfree_skb(skb);
+		return -ECONNREFUSED;
 	}
 	if (netlink_is_kernel(sk))
 		return netlink_unicast_kernel(sk, skb, ssk);
@@ -1357,7 +1363,30 @@ retry:
 
 	return netlink_sendskb(sk, skb);
 }
+
+int netlink_unicast(struct sock *ssk, struct sk_buff *skb,
+		    u32 portid, int nonblock)
+{
+	return __netlink_unicast(ssk, skb, portid, nonblock, NULL);
+}
 EXPORT_SYMBOL(netlink_unicast);
+
+/*
+ * Nonblocking unicast to a specific referenced peer. Use the normal lookup,
+ * filter and flow-control path, but never send if the portid was reused.
+ * The caller must hold a reference to peer. As with netlink_unicast(), skb
+ * is consumed on both success and failure.
+ */
+int netlink_unicast_peer(struct sock *ssk, struct sk_buff *skb, u32 portid,
+			 struct sock *peer)
+{
+	if (!peer) {
+		kfree_skb(skb);
+		return -EINVAL;
+	}
+	return __netlink_unicast(ssk, skb, portid, MSG_DONTWAIT, peer);
+}
+EXPORT_SYMBOL_GPL(netlink_unicast_peer);
 
 int netlink_has_listeners(struct sock *sk, unsigned int group)
 {

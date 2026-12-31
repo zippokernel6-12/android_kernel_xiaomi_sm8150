@@ -10,9 +10,11 @@ on:
       - 'scripts/zippo/check_reserved_memory.py'
       - 'scripts/zippo/inspect_boot_header.py'
       - 'scripts/zippo/test_boot_header.py'
+      - 'scripts/zippo/test_goodix_abi.c'
       - 'Makefile'
       - 'drivers/**'
       - 'include/**'
+      - 'net/netlink/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -55,8 +57,15 @@ jobs:
           for option in RMI4_CORE RMI4_I2C RMI4_F11 RMI4_F12 RMI4_2D_SENSOR TOUCHSCREEN_FT3518 REGMAP_I2C; do
             grep -Fx "CONFIG_${option}=y" out/.config
           done
-      - name: Verify built-in Goodix platform resource support
-        run: grep -Fx CONFIG_INPUT_GOODIX_FP_PLATFORM=y out/.config
+      - name: Verify Goodix companion config and fixed-width ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          for option in INPUT_GOODIX_FP_PLATFORM NET COMPAT; do
+            grep -Fx "CONFIG_${option}=y" out/.config
+          done
+          cc -std=c11 -Wall -Wextra -Werror scripts/zippo/test_goodix_abi.c -o out/test_goodix_abi
+          out/test_goodix_abi
       - name: Build matching Zippo DTB
         run: make O=out ARCH=arm64 LLVM=1 -j"$(nproc)" qcom/sm8150-lenovo-zippo.dtb
       - name: Verify Zippo DTB and persistent crash log layout

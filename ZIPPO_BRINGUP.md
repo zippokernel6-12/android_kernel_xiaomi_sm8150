@@ -767,3 +767,55 @@ Goodix event transport, HAL ABI and power/IRQ lifetime require a
 separate port. No permission, Android, supplier activation or hardware
 changes. DTB CI enforces the disabled node, rail, pins and absence of
 unverified supply/wake/SPI properties; Image CI requires the driver.
+
+### Inactive Goodix control ABI and authenticated IRQ notifications
+
+At the same pinned Lenovo kernel revision, goodixfp/gf_spi.h defines
+GF_IOC commands 0–14 with magic 'g', protocol 25, event byte 1 (IRQ)
+and 2/3 (display blank/unblank). gf_spi.c enables IRQ on first open,
+resets on open, and has no AP clock control in USE_PLATFORM_BUS.
+The public Lenovo common fingerprint service runs as system, uses the
+vendor HAL and has existing gx_fpd_device and netlink_socket policy.
+The actual proprietary HAL binary and socket registration ordering
+have not been inspected or executed. No Android policy is changed.
+
+The disabled Zippo platform driver now prepares /dev/goodix_fp
+(dynamic misc minor, root-only default mode) and a private init_net
+protocol 25 endpoint if the device ever probes. Request the IRQ with
+IRQF_NO_AUTOEN and IRQF_ONESHOT; never arm it or power the sensor at
+probe. An exclusive open takes one runtime PM reference, enables IRQ,
+and records the owning thread group and effective UID. The fixed-width
+IOCTL subset handles INIT, EXIT, reset, IRQ enable/disable, repeated
+power control, legacy AP-clock no-ops and chip metadata ingestion;
+compat_ptr_ioctl uses identical fixed-width layouts for 32-bit callers.
+Unknown commands return ENOTTY; firmware info, input/navigation, sleep
+and REMOVE return EOPNOTSUPP instead of inventing a TEE response.
+EXIT disarms IRQ and clears the subscriber; close/unbind disables IRQ
+before dropping the PM vote. Suspend failure restores reset and
+allows retry; a failed explicit power-off restores its PM reference.
+A failed close drops its reference and logs the error; cleanup attempts
+to remove a remaining supply vote on unbind. Existing open files retain
+only a kref-owned object after unbind, and operations return ENODEV.
+
+Netlink registration validates the message framing and trusts neither
+header pid nor payload. The target af_netlink input callback executes
+synchronously in the sending task; require the live opener thread-group
+identity and effective UID, nonzero kernel-assigned portid, unicast
+and init_net. Hold the actual registered sender socket; clear it on
+that socket's release, session exit, close or unbind. Add a small
+generic nonblocking netlink_unicast_peer wrapper which preserves the
+existing lookup/filter/flow-control path but refuses a reused portid
+whose looked-up socket differs from the held socket. The IRQ worker
+initializes all 32 payload bytes, with event 1 in the first byte; no
+IRQ handler takes the control mutex (disable_irq synchronizes it).
+Delivery is best-effort, with no fabricated IRQs or subscriber data.
+
+No wake IRQ, display blank events, input injection, firmware/TEE
+implementation, screen state or Android permission changes are added.
+The single-owner process and strict registration framing are
+conservative adaptations; full vendor ABI compatibility, security
+policy, suspend/wake and hardware timing remain untested. The sensor,
+L17A and regulator group remain disabled. Image CI compiles and
+executes a host fixed-width ABI assertion test, checks NET/COMPAT and
+the built-in driver, and rebuilds the kernel. Kbuild CI also compiles
+the companion and Netlink objects directly. No flashable boot image.
