@@ -105,6 +105,12 @@ jobs:
           grep -w snd_soc_dai_set_channel_map out/zippo-tavil-slim0-undefined.txt
           grep -w zippo_tavil_slim0_fixup out/zippo-tavil-links-undefined.txt
           grep -w zippo_tavil_slim0_ops out/zippo-tavil-links-undefined.txt
+          grep -w zippo_tavil_fe_ops out/zippo-tavil-links-undefined.txt
+          for sym in zippo_tavil_rx_init zippo_tavil_rx_exit zippo_tavil_prepare_dapm; do
+            grep -w "$sym" out/zippo-tavil-links-undefined.txt
+          done
+          grep -w snd_soc_dai_active out/zippo-tavil-rx-undefined.txt
+          grep -w zippo_afe_tavil_is_configured out/zippo-tavil-slim0-undefined.txt
           llvm-nm --defined-only out/techpack/audio/dsp/q6afe.o > out/zippo-afe-defined.txt
           for sym in zippo_afe_apply_tavil_config zippo_afe_tavil_is_configured zippo_afe_clear_tavil_config zippo_afe_reset_begin zippo_afe_reset_end zippo_afe_capture_recovery_epoch zippo_afe_reapply_tavil_config zippo_afe_tavil_configured_in_epoch zippo_afe_apr_event zippo_afe_apr_channel_event zippo_afe_apr_reset_work_begin zippo_afe_apr_reset_work_end; do
             grep -w "$sym" out/zippo-afe-defined.txt
@@ -120,7 +126,8 @@ jobs:
           grep -w zippo_afe_apr_channel_event out/zippo-apr-tal-undefined.txt
           llvm-nm --undefined-only out/techpack/audio/dsp/audio_notifier.o > out/zippo-audio-notifier-undefined.txt
           grep -w zippo_afe_apr_event out/zippo-audio-notifier-undefined.txt
-          if grep -E ' (.*snd_soc_.*register_card|.*platform_driver_register|.*pinctrl_.*|.*regulator_.*|.*clk_.*|.*afe_.*|.*fsa4480_.*)$' out/zippo-tavil-slim0-undefined.txt; then
+          # Allow only the IRQ-safe, read-only AFE admission check.
+          if grep -E ' (.*snd_soc_.*register_card|.*platform_driver_register|.*pinctrl_.*|.*regulator_.*|.*clk_.*|.*afe_.*|.*fsa4480_.*)$' out/zippo-tavil-slim0-undefined.txt | grep -v -E ' U zippo_afe_tavil_is_configured$'; then
             echo "Unexpected SLIM0 hardware or card-registration dependency"
             exit 1
           fi

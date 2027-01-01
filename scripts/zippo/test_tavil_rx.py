@@ -8,6 +8,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CODEC = ROOT / "techpack/audio/asoc/codecs/wcd934x/wcd934x.c"
 SLIM = ROOT / "techpack/audio/asoc/zippo-tavil-slim0.c"
+LINKS = ROOT / "techpack/audio/asoc/zippo-tavil-links.c"
 
 def section(source, start, end):
     return source[source.index(start):source.index(end, source.index(start))]
@@ -70,6 +71,7 @@ struct device_node {
 struct device { struct device *parent; void *drvdata; struct device_node *of_node; };
 struct snd_soc_component;
 struct snd_soc_card;
+struct snd_soc_pcm_runtime;
 struct snd_soc_dapm_context {
     struct snd_soc_component *component;
     struct snd_soc_card *card;
@@ -86,12 +88,20 @@ struct snd_soc_dapm_route { const char *sink, *control, *source; };
 struct snd_soc_card {
     struct device *dev;
     bool instantiated;
+    int pcm_mutex;
+    struct snd_soc_pcm_runtime *runtimes[4];
+    unsigned nruntimes;
     struct snd_soc_dapm_widget widgets[32];
     unsigned nwidgets;
 };
 #define SND_SOC_DAPM_SUPPLY(n,r,s,i,e,f) { .name=n,.is_supply=true,.event=e,.event_flags=f }
 #define SND_SOC_DAPM_MIC(n,e) { .name=n,.event=e }
-#define snd_soc_card_is_instantiated(card) ((card)->instantiated)
+#define snd_soc_card_is_instantiated(card) ((card) && (card)->instantiated)
+#define snd_soc_dpcm_mutex_lock(card) mutex_lock(&(card)->pcm_mutex)
+#define snd_soc_dpcm_mutex_unlock(card) mutex_unlock(&(card)->pcm_mutex)
+#define snd_soc_dpcm_mutex_assert_held(card) assert((card)->pcm_mutex)
+#define for_each_card_rtds(card, rtd) \
+    for (unsigned _ri=0; _ri<(card)->nruntimes && ((rtd)=(card)->runtimes[_ri]); _ri++)
 #define for_each_card_widgets(card, w) \
     for (unsigned _wi=0; _wi<(card)->nwidgets && ((w)=&(card)->widgets[_wi]); _wi++)
 struct snd_soc_component_driver { int unused; };
@@ -111,13 +121,19 @@ struct snd_soc_dai {
     unsigned id;
     struct snd_soc_dai_driver *driver;
     struct snd_soc_component *component;
+    unsigned active;
 };
+#define snd_soc_dai_active(dai) ((dai)->active)
 struct snd_soc_dai_link { unsigned num_cpus, num_codecs, id; };
 struct snd_soc_pcm_runtime {
     struct snd_soc_dai_link *dai_link;
     struct snd_soc_dai **dais;
     struct snd_soc_card *card;
+    bool pop_wait;
 };
+#define for_each_rtd_dais(rtd, i, dai) \
+    for ((i)=0; (i)<(int)((rtd)->dai_link->num_cpus+(rtd)->dai_link->num_codecs) && \
+        ((dai)=(rtd)->dais[i]); (i)++)
 #define snd_soc_rtd_to_cpu(rtd, i) ((rtd)->dais[i])
 #define snd_soc_rtd_to_codec(rtd, i) ((rtd)->dais[(rtd)->dai_link->num_cpus + (i)])
 #define snd_soc_component_get_drvdata(c) ((c)->drvdata)
@@ -191,11 +207,51 @@ static int power_users, svs_users, ext_users, bias_users, block_users, sido_call
 static int get_fail, put_fail, widget_err, route_err, route_calls;
 static bool machine_ok = true;
 static struct snd_soc_dai_driver cpu_drv = {"q6"}, codec_drv = {"tavil_rx1"};
-static struct snd_soc_dai cpu = {SLIMBUS_0_RX, &cpu_drv, NULL};
-static struct snd_soc_dai codec = {AIF1_PB, &codec_drv, &comp};
+static struct snd_soc_dai cpu = {SLIMBUS_0_RX, &cpu_drv, NULL, 0};
+static struct snd_soc_dai codec = {AIF1_PB, &codec_drv, &comp, 0};
 static struct snd_soc_dai *dais[] = {&cpu, &codec};
 static struct snd_soc_dai_link link = {1, 1, MSM_BACKEND_DAI_SLIMBUS_0_RX};
-static struct snd_soc_pcm_runtime rtd = {&link, dais, &card}, other = {&link, dais, &card};
+static struct snd_soc_pcm_runtime rtd = {&link, dais, &card, false},
+    other = {&link, dais, &card, false};
+static struct snd_soc_dai fe_dai = {0, &cpu_drv, NULL, 0};
+static struct snd_soc_dai *fe_dais[] = {&fe_dai};
+static struct snd_soc_dai_link fe_link = {1, 0, 0};
+static struct snd_soc_pcm_runtime fe = {&fe_link, fe_dais, &card, false};
+struct snd_pcm_substream { struct snd_soc_pcm_runtime *rtd; int stream; };
+struct snd_pcm_hw_params { unsigned rate, channels, format; };
+#define snd_soc_substream_to_rtd(s) ((s)->rtd)
+#define SNDRV_PCM_FORMAT_S16_LE 2
+#define SNDRV_PCM_TRIGGER_START 1
+#define SNDRV_PCM_TRIGGER_RESUME 2
+#define SNDRV_PCM_TRIGGER_PAUSE_RELEASE 3
+#define SNDRV_PCM_TRIGGER_STOP 4
+#define SNDRV_PCM_TRIGGER_SUSPEND 5
+#define SNDRV_PCM_TRIGGER_PAUSE_PUSH 6
+#define params_rate(p) ((p)->rate)
+#define params_channels(p) ((p)->channels)
+#define params_format(p) ((p)->format)
+struct snd_soc_ops {
+    int (*startup)(struct snd_pcm_substream *);
+    int (*hw_params)(struct snd_pcm_substream *, struct snd_pcm_hw_params *);
+    int (*prepare)(struct snd_pcm_substream *);
+    int (*trigger)(struct snd_pcm_substream *, int);
+};
+static unsigned get_map_calls, set_map_calls;
+static int snd_soc_dai_get_channel_map(struct snd_soc_dai *d, unsigned *tn,
+        unsigned *tx, unsigned *rn, unsigned *rx)
+{
+    assert(d == &codec);
+    get_map_calls++;
+    *tn=0; *rn=1; rx[0]=144;
+    return 0;
+}
+static int snd_soc_dai_set_channel_map(struct snd_soc_dai *d, unsigned tn,
+        unsigned *tx, unsigned rn, unsigned *rx)
+{
+    assert(d == &cpu && tn==0 && rn==1 && rx[0]==144);
+    set_map_calls++;
+    return 0;
+}
 static int claim_calls, release_calls, apply_calls, clear_calls;
 static int claim_err, release_err, apply_err, missing_payload = -1;
 static bool leave_claims, invalidate, configured;
@@ -278,6 +334,7 @@ static int zippo_afe_apply_tavil_config(const struct zippo_afe_tavil_config *cfg
     return apply_err;
 }
 static int zippo_afe_reapply_tavil_config(const struct zippo_afe_tavil_config *cfg, u64 epoch) {
+    assert(card.pcm_mutex);
     if (epoch != recovery_epoch) return -ESTALE;
     if (configured) return -EALREADY;
     int ret = zippo_afe_apply_tavil_config(cfg);
@@ -542,6 +599,14 @@ static void recovery_tests(void) {
     int sent=apply_calls, claims=claim_calls;
     assert(zippo_tavil_recover_afe(&rtd,ticket)==-EINVAL);
     card.instantiated=true;
+    card.runtimes[0]=&rtd; card.runtimes[1]=&fe; card.nruntimes=2;
+    fe_dai.active=1;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-EBUSY);
+    assert(!card.pcm_mutex && apply_calls==sent);
+    fe_dai.active=0; fe.pop_wait=true;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-EBUSY);
+    assert(!card.pcm_mutex && apply_calls==sent);
+    fe.pop_wait=false;
     assert(zippo_tavil_recover_afe(&other,ticket)==-ENODEV);
     comp.active=1;
     assert(zippo_tavil_recover_afe(&rtd,ticket)==-EBUSY);
@@ -584,7 +649,61 @@ static void recovery_tests(void) {
     zippo_tavil_rx_exit(&rtd); empty();
     card.instantiated=false; reset_graph();
     assert(zippo_tavil_rx_init(&rtd)==-ENETRESET);
-    puts("Tavil quiescent APR-only recovery and physical reset fence: PASS");
+    assert(!card.pcm_mutex);
+    puts("Tavil card-wide quiescent APR-only recovery and physical reset fence: PASS");
+}
+static void composed_bind_tests(void) {
+    reset_graph();
+    claim_err=-EIO;
+    int claims=claim_calls;
+    assert(zippo_tavil_bind_rx(&rtd)==-EIO);
+    assert(claim_calls==claims+1);
+    empty();
+    claim_err=0;
+    route_err=-EIO;
+    assert(zippo_tavil_bind_rx(&rtd)==-EIO);
+    assert(tavil.zippo_dapm_attempted && !tavil.zippo_dapm_ready);
+    empty();
+    /* ASoC would now tear down the component graph, not retry it. */
+    reset_graph(); route_err=0;
+    assert(zippo_tavil_bind_rx(&rtd)==0);
+    assert(tavil.zippo_dapm_ready && configured);
+    assert(zippo_tavil_bind_rx(&other)==-EBUSY);
+    assert(tavil.zippo_rx_owner==&rtd && configured);
+    zippo_tavil_rx_exit(&rtd);
+    empty();
+    puts("Tavil composed RX/DAPM link init, rollback on failure: PASS");
+}
+static void stream_gate_tests(void) {
+    struct snd_pcm_substream front={&fe, SNDRV_PCM_STREAM_PLAYBACK};
+    struct snd_pcm_substream back={&rtd, SNDRV_PCM_STREAM_PLAYBACK};
+    struct snd_pcm_hw_params params={48000, 1, SNDRV_PCM_FORMAT_S16_LE};
+    const struct snd_soc_ops *ops[] = {&zippo_tavil_fe_ops, &zippo_tavil_slim0_ops};
+    struct snd_pcm_substream *streams[] = {&front, &back};
+    for (unsigned i=0; i<2; i++) {
+        struct snd_pcm_substream *sub=streams[i];
+        card.instantiated=false; configured=true;
+        assert(ops[i]->startup(sub)==-ENODEV);
+        card.instantiated=true; configured=false;
+        assert(ops[i]->startup(sub)==-ENETRESET);
+        assert(ops[i]->prepare(sub)==-ENETRESET);
+        assert(ops[i]->hw_params(sub,&params)==-ENETRESET);
+        assert(ops[i]->trigger(sub,SNDRV_PCM_TRIGGER_START)==-ENETRESET);
+        assert(ops[i]->trigger(sub,SNDRV_PCM_TRIGGER_RESUME)==-ENETRESET);
+        assert(ops[i]->trigger(sub,SNDRV_PCM_TRIGGER_PAUSE_RELEASE)==-ENETRESET);
+        assert(ops[i]->trigger(sub,SNDRV_PCM_TRIGGER_STOP)==0);
+        assert(ops[i]->trigger(sub,SNDRV_PCM_TRIGGER_SUSPEND)==0);
+        assert(ops[i]->trigger(sub,SNDRV_PCM_TRIGGER_PAUSE_PUSH)==0);
+        assert(!get_map_calls && !set_map_calls);
+        configured=true;
+        assert(ops[i]->startup(sub)==0);
+        assert(ops[i]->prepare(sub)==0);
+        assert(ops[i]->hw_params(sub,&params)==0);
+        assert(ops[i]->trigger(sub,SNDRV_PCM_TRIGGER_START)==0);
+    }
+    assert(get_map_calls==1 && set_map_calls==1);
+    configured=false; card.instantiated=false;
+    puts("Tavil frontend/backend admission and teardown during reset: PASS");
 }
 int main(void)
 {
@@ -696,6 +815,8 @@ int main(void)
     empty();
     puts("Tavil RX callback ownership, payload, rollback and retry: PASS");
     graph_and_clocks();
+    composed_bind_tests();
+    stream_gate_tests();
     recovery_tests();
     return 0;
 }
@@ -704,6 +825,7 @@ int main(void)
 def main():
     c = CODEC.read_text()
     s = SLIM.read_text()
+    l = LINKS.read_text()
     source = "\n".join((
         PRE,
         section(c, "static void zippo_tavil_bus_down(", "#endif"),
@@ -713,6 +835,9 @@ def main():
         section(c, "static int tavil_set_channel_map(", "static int tavil_startup("),
         section(c, "enum zippo_tavil_mclk_step {", "#endif"),
         section(c, "static struct tavil_priv *zippo_tavil_rx_priv(", "#endif"),
+        section(s, "#define ZIPPO_SLIM0_RATE", "int zippo_tavil_slim0_direction("),
+        s[s.index("static int zippo_tavil_stream_gate("):],
+        section(l, "static int zippo_tavil_bind_rx(", "static const struct snd_soc_dai_link"),
         MAIN,
     ))
     with tempfile.TemporaryDirectory() as tmp:

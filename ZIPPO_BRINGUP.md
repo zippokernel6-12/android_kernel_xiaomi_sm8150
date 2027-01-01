@@ -1901,3 +1901,69 @@ lifetime-safe work cancellation, quiescence and separate
 physical codec reset/rebind handling. No card registration,
 DT changes, Android changes, vendor blobs, hardware tests,
 boot image or flashing.
+
+### Composed Tavil link init and card-wide idle recovery gate
+
+The APR transport fences at 0ced8a3f4973bb9e118f02cfe84121c87a51f383
+passed Image #51 (53164742187), Kbuild #45 (53164742201) and DTB #65
+(53164742203). The push changed both ARM64 workflow files and
+techpack/audio/**, so both filtered builds were expected; DTB is
+unfiltered on this branch.
+
+Rechecked Lenovo LineageOS sm8150.c at
+5ec6f5cefe75eb3983a8413cb63a2718f64f4c20 (msm_audrx_init and
+sm8150_notifier_service_cb). In the target 6.12 soc-core.c,
+soc_init_pcm_runtime does not call link exit when link init itself
+fails. Instead of leaving arbitrary RX callback selection to a future
+caller, the inactive Zippo link constructor now installs a composed
+RX init that claims the map/applies the AFE batch and prepares the
+DAPM graph. If graph preparation fails, invoke owned RX exit and return
+the original error so ASoC tears down the entire bind; do not retry
+a partially added graph. Do not separately parse the legacy routes.
+The constructor still does not register a card or enable resources.
+
+Install an admission check on both Media FEs and SLIM0 BEs at startup,
+hw_params, prepare and start/resume/pause-release trigger. The check uses
+only instantiated-card state and the existing IRQ-safe AFE validity
+query, not a synchronous DSP call. Reject new activity on invalid AFE;
+never reject STOP, SUSPEND, PAUSE_PUSH or cleanup because of reset.
+Do not claim these checks eliminate an in-flight reset race: the
+underlying transport/AFE port start and individual PCM callbacks still
+need lifetime and late ACK review. No automatic stream restart or XRUN
+notification is implemented here.
+
+Explicit APR-only replay now holds the 6.12 card DPCM mutex across
+inspection and replay, before taking the existing RX/codec locks.
+Check every runtime's active DAIs and pending playback powerdown, not
+just the codec's active count: an open FE without a SLIM route must
+also prevent replay. The existing codec MCLK, physical-loss and SLIM
+claim checks remain mandatory. DPCM startup/close are serialized by
+that same card mutex in soc-pcm.c. Caller still owns runtime, component,
+card and bus lifetime, must exclude unbind and quiesce independent
+DAPM activity before replay; the DPCM mutex does not replace lifetime
+management. Next connect an event-driven worker with early cancellation
+before graph/DAI teardown and define the userspace card state / active
+stream shutdown policy. No card registration or DT enablement yet.
+
+Read-only Android interface comparison: official Lenovo common
+lineage-24.0 BoardConfigCommon.mk and common.mk retain audio/effect
+HAL 6.0 and sound trigger 2.3; the authorized common fork has the same
+audio-related build lines. Raphael audio HAL
+lineage-23.2-caf-sm8150-raphael HEAD 7841978f044a9ef42d25ae986ae6e57e98e16f1a
+fixes duplicate use_case_table/vendor_config_path definitions, and
+893e3581d2dc68cd3e8fe2f3a90d4c2780821654 explicitly includes <mutex>
+for Android 17 QPR2. These are HAL compiler/linker fixes, not Lenovo
+routing, kernel SSR, or board evidence; no demonstrated need for a
+Lenovo device-tree or kernel change from these diffs. The actual
+lineage-24.0 Android build has not been run.
+
+Extended actual-source host regressions pass for composed RX/DAPM
+failure cleanup, duplicate owners, FE/BE admission and STOP while
+offline, active FE with no SLIM path, pending pop_wait, and the original
+clock/AFE/physical-reset cases. The separate AFE/CORE/APR transport
+host regression also passes. Both ARM64 workflows retain the
+registration and physical-resource dependency checks, explicitly
+allowing only the read-only AFE gate dependency and checking the
+new callback references. ARM64 compile/link remains CI-only.
+No Android repository changes, DT changes, vendor blobs, physical
+hardware activation/test, boot image or flashing.

@@ -11329,10 +11329,29 @@ static int zippo_tavil_check_recovery_map(struct tavil_priv *tavil)
 	return zippo_slim_check_idle_claims(core->slim, 128, 24);
 }
 
+static bool zippo_tavil_card_idle(struct snd_soc_card *card)
+{
+	struct snd_soc_pcm_runtime *runtime;
+	struct snd_soc_dai *dai;
+	int i;
+
+	snd_soc_dpcm_mutex_assert_held(card);
+	for_each_card_rtds(card, runtime) {
+		if (runtime->pop_wait)
+			return false;
+		for_each_rtd_dais(runtime, i, dai)
+			if (snd_soc_dai_active(dai))
+				return false;
+	}
+	return true;
+}
+
 /*
- * Process-context APR-only recovery. The future card must capture an
- * AFE epoch after reset callbacks, quiesce all streams and DAPM, keep
- * rtd/component/bus devices alive and cancel pending work before exit.
+ * Process-context APR-only recovery. The caller must capture an AFE
+ * epoch after reset callbacks, keep rtd/component/bus devices alive,
+ * quiesce DAPM and cancel pending work before exit. Serialize with
+ * DPCM open/close and reject activity anywhere on this card, including
+ * a frontend with no active SLIM backend.
  * Never reopen a card, replay a physical codec reset or reclaim a map.
  */
 int zippo_tavil_recover_afe(struct snd_soc_pcm_runtime *rtd, u64 epoch)
@@ -11341,12 +11360,23 @@ int zippo_tavil_recover_afe(struct snd_soc_pcm_runtime *rtd, u64 epoch)
 	struct zippo_afe_tavil_config cfg;
 	struct tavil_priv *tavil = zippo_tavil_rx_priv(rtd);
 	struct snd_soc_component *component;
+	struct snd_soc_card *card;
 	int ret;
 
 	if (!tavil || !rtd->card || !snd_soc_card_is_instantiated(rtd->card))
 		return -EINVAL;
+	card = rtd->card;
 	component = snd_soc_rtd_to_codec(rtd, 0)->component;
 
+	snd_soc_dpcm_mutex_lock(card);
+	if (!snd_soc_card_is_instantiated(card)) {
+		ret = -ENODEV;
+		goto unlock_card;
+	}
+	if (!zippo_tavil_card_idle(card)) {
+		ret = -EBUSY;
+		goto unlock_card;
+	}
 	mutex_lock(&tavil->zippo_rx_lock);
 	if (!tavil->zippo_rx_ready || tavil->component != component ||
 	    tavil->zippo_rx_owner != rtd || !tavil->zippo_rx_afe_owned ||
@@ -11380,6 +11410,8 @@ int zippo_tavil_recover_afe(struct snd_soc_pcm_runtime *rtd, u64 epoch)
 		ret = -ENETRESET;
 unlock:
 	mutex_unlock(&tavil->zippo_rx_lock);
+unlock_card:
+	snd_soc_dpcm_mutex_unlock(card);
 	return ret;
 }
 

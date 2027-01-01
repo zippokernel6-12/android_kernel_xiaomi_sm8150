@@ -4,6 +4,7 @@
 #include <linux/string.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
+#include <dsp/q6afe-v2.h>
 #include "msm-pcm-routing-v2.h"
 #include "zippo-tavil-links.h"
 
@@ -81,6 +82,59 @@ int zippo_tavil_slim0_fixup(struct snd_soc_pcm_runtime *rtd,
 	return 0;
 }
 
+/*
+ * Both FEs and BEs must reject new stream activity while the AFE batch
+ * is invalid. The readiness check only takes the AFE spinlock, so
+ * START/RESUME/PAUSE_RELEASE can use it in atomic trigger context.
+ * Never block STOP/SUSPEND/PAUSE_PUSH or cleanup on DSP readiness.
+ */
+static int zippo_tavil_stream_gate(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd;
+
+	if (!substream ||
+	    (substream->stream != SNDRV_PCM_STREAM_PLAYBACK &&
+	     substream->stream != SNDRV_PCM_STREAM_CAPTURE))
+		return -EINVAL;
+	rtd = snd_soc_substream_to_rtd(substream);
+	if (!rtd || !snd_soc_card_is_instantiated(rtd->card))
+		return -ENODEV;
+
+	return zippo_afe_tavil_is_configured() ? 0 : -ENETRESET;
+}
+
+static int zippo_tavil_stream_trigger(struct snd_pcm_substream *substream,
+				    int cmd)
+{
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+		return zippo_tavil_stream_gate(substream);
+	case SNDRV_PCM_TRIGGER_STOP:
+	case SNDRV_PCM_TRIGGER_SUSPEND:
+	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int zippo_tavil_fe_hw_params(struct snd_pcm_substream *substream,
+				   struct snd_pcm_hw_params *params)
+{
+	if (!params)
+		return -EINVAL;
+	return zippo_tavil_stream_gate(substream);
+}
+
+const struct snd_soc_ops zippo_tavil_fe_ops = {
+	.startup = zippo_tavil_stream_gate,
+	.hw_params = zippo_tavil_fe_hw_params,
+	.prepare = zippo_tavil_stream_gate,
+	.trigger = zippo_tavil_stream_trigger,
+};
+
 static int zippo_tavil_slim0_hw_params(struct snd_pcm_substream *substream,
 				       struct snd_pcm_hw_params *params)
 {
@@ -102,6 +156,9 @@ static int zippo_tavil_slim0_hw_params(struct snd_pcm_substream *substream,
 	    params_channels(params) != ZIPPO_SLIM0_CHANNELS ||
 	    params_format(params) != ZIPPO_SLIM0_FORMAT)
 		return -EINVAL;
+	ret = zippo_tavil_stream_gate(substream);
+	if (ret)
+		return ret;
 
 	cpu = snd_soc_rtd_to_cpu(rtd, 0);
 	codec = snd_soc_rtd_to_codec(rtd, 0);
@@ -129,5 +186,8 @@ static int zippo_tavil_slim0_hw_params(struct snd_pcm_substream *substream,
 }
 
 const struct snd_soc_ops zippo_tavil_slim0_ops = {
+	.startup = zippo_tavil_stream_gate,
 	.hw_params = zippo_tavil_slim0_hw_params,
+	.prepare = zippo_tavil_stream_gate,
+	.trigger = zippo_tavil_stream_trigger,
 };

@@ -18,6 +18,25 @@ enum zippo_link_index {
 };
 
 /*
+ * ASoC does not call link exit when link init itself fails. If the
+ * graph setup fails after RX has acquired resources, unwind the owner
+ * here and propagate the failure so the complete graph is destroyed.
+ */
+static int zippo_tavil_bind_rx(struct snd_soc_pcm_runtime *rtd)
+{
+	int ret;
+
+	ret = zippo_tavil_rx_init(rtd);
+	if (ret)
+		return ret;
+
+	ret = zippo_tavil_prepare_dapm(rtd);
+	if (ret)
+		zippo_tavil_rx_exit(rtd);
+	return ret;
+}
+
+/*
  * Start with the two regular multimedia FEs and the direct Tavil SLIM0
  * path. The names, direction and routing IDs follow Lenovo's SM8150
  * card. Do not select hostless, USB, display, MI2S or amplifier links.
@@ -170,7 +189,6 @@ err:
 }
 
 int zippo_tavil_prepare_links(struct device *dev,
-			      const struct zippo_tavil_link_ops *ops,
 			      struct snd_soc_dai_link **links,
 			      unsigned int *num_links)
 {
@@ -192,8 +210,6 @@ int zippo_tavil_prepare_links(struct device *dev,
 	    !zippo_node_available(dev->of_node))
 		return -ENODEV;
 	if (of_property_read_bool(dev->of_node, "qcom,wcd-codec-absent"))
-		return -EINVAL;
-	if (!ops || !ops->rx_init || !ops->rx_exit)
 		return -EINVAL;
 
 	group = devres_open_group(dev, NULL, GFP_KERNEL);
@@ -251,6 +267,7 @@ int zippo_tavil_prepare_links(struct device *dev,
 	set->cpus[ZIPPO_MEDIA2].dai_name = "MultiMedia2";
 	for (i = ZIPPO_MEDIA1; i <= ZIPPO_MEDIA2; i++) {
 		set->platforms[i].of_node = pcm;
+		set->links[i].ops = &zippo_tavil_fe_ops;
 		/* The normal DPCM FE dummy is not a physical codec. */
 		set->codecs[i].name = "snd-soc-dummy";
 		set->codecs[i].dai_name = "snd-soc-dummy-dai";
@@ -261,8 +278,8 @@ int zippo_tavil_prepare_links(struct device *dev,
 	set->cpus[ZIPPO_SLIM0_TX].of_node = tx;
 	set->codecs[ZIPPO_SLIM0_RX].dai_name = "tavil_rx1";
 	set->codecs[ZIPPO_SLIM0_TX].dai_name = "tavil_tx1";
-	set->links[ZIPPO_SLIM0_RX].init = ops->rx_init;
-	set->links[ZIPPO_SLIM0_RX].exit = ops->rx_exit;
+	set->links[ZIPPO_SLIM0_RX].init = zippo_tavil_bind_rx;
+	set->links[ZIPPO_SLIM0_RX].exit = zippo_tavil_rx_exit;
 	for (i = ZIPPO_SLIM0_RX; i <= ZIPPO_SLIM0_TX; i++) {
 		set->codecs[i].name = "tavil_codec";
 		set->platforms[i].of_node = routing;
