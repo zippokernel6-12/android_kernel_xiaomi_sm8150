@@ -11349,8 +11349,9 @@ static bool zippo_tavil_card_idle(struct snd_soc_card *card)
 /*
  * Process-context APR-only recovery. The caller must capture an AFE
  * epoch after reset callbacks, keep rtd/component/bus devices alive,
- * quiesce DAPM and cancel pending work before exit. Serialize with
- * DPCM open/close and reject activity anywhere on this card, including
+ * exclude unbind and cancel pending work before exit. Serialize with
+ * DPCM open/close and independent DAPM changes; reject activity anywhere
+ * on this card, including
  * a frontend with no active SLIM backend.
  * Never reopen a card, replay a physical codec reset or reclaim a map.
  */
@@ -11376,6 +11377,12 @@ int zippo_tavil_recover_afe(struct snd_soc_pcm_runtime *rtd, u64 epoch)
 	if (!zippo_tavil_card_idle(card)) {
 		ret = -EBUSY;
 		goto unlock_card;
+	}
+	/* Block independent mixer/DAPM power transitions during replay. */
+	snd_soc_dapm_mutex_lock(card);
+	if (!snd_soc_card_is_instantiated(card)) {
+		ret = -ENODEV;
+		goto unlock_dapm;
 	}
 	mutex_lock(&tavil->zippo_rx_lock);
 	if (!tavil->zippo_rx_ready || tavil->component != component ||
@@ -11410,6 +11417,8 @@ int zippo_tavil_recover_afe(struct snd_soc_pcm_runtime *rtd, u64 epoch)
 		ret = -ENETRESET;
 unlock:
 	mutex_unlock(&tavil->zippo_rx_lock);
+unlock_dapm:
+	snd_soc_dapm_mutex_unlock(card);
 unlock_card:
 	snd_soc_dpcm_mutex_unlock(card);
 	return ret;

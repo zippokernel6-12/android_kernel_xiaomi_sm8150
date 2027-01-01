@@ -19,6 +19,7 @@ PRE = r"""#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <stddef.h>
 #define CONFIG_ZIPPO_AUDIO_TAVIL 1
 #define CONFIG_ZIPPO_AUDIO_MACHINE_LINKS 1
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
@@ -88,7 +89,10 @@ struct snd_soc_dapm_route { const char *sink, *control, *source; };
 struct snd_soc_card {
     struct device *dev;
     bool instantiated;
-    int pcm_mutex;
+    int pcm_mutex, dapm_mutex;
+    struct snd_card *snd_card;
+    struct snd_soc_dai_link *dai_link;
+    int num_links;
     struct snd_soc_pcm_runtime *runtimes[4];
     unsigned nruntimes;
     struct snd_soc_dapm_widget widgets[32];
@@ -100,6 +104,8 @@ struct snd_soc_card {
 #define snd_soc_dpcm_mutex_lock(card) mutex_lock(&(card)->pcm_mutex)
 #define snd_soc_dpcm_mutex_unlock(card) mutex_unlock(&(card)->pcm_mutex)
 #define snd_soc_dpcm_mutex_assert_held(card) assert((card)->pcm_mutex)
+#define snd_soc_dapm_mutex_lock(card) do { assert((card)->pcm_mutex); mutex_lock(&(card)->dapm_mutex); } while (0)
+#define snd_soc_dapm_mutex_unlock(card) mutex_unlock(&(card)->dapm_mutex)
 #define for_each_card_rtds(card, rtd) \
     for (unsigned _ri=0; _ri<(card)->nruntimes && ((rtd)=(card)->runtimes[_ri]); _ri++)
 #define for_each_card_widgets(card, w) \
@@ -124,7 +130,14 @@ struct snd_soc_dai {
     unsigned active;
 };
 #define snd_soc_dai_active(dai) ((dai)->active)
-struct snd_soc_dai_link { unsigned num_cpus, num_codecs, id; };
+struct snd_soc_dai_link {
+    unsigned num_cpus, num_codecs, id;
+    int (*init)(struct snd_soc_pcm_runtime *);
+};
+struct snd_soc_dai_link_component { int unused; };
+struct snd_card { int power; };
+#define SNDRV_CTL_POWER_D0 0
+#define snd_power_get_state(card) ((card)->power)
 struct snd_soc_pcm_runtime {
     struct snd_soc_dai_link *dai_link;
     struct snd_soc_dai **dais;
@@ -210,12 +223,12 @@ static struct snd_soc_dai_driver cpu_drv = {"q6"}, codec_drv = {"tavil_rx1"};
 static struct snd_soc_dai cpu = {SLIMBUS_0_RX, &cpu_drv, NULL, 0};
 static struct snd_soc_dai codec = {AIF1_PB, &codec_drv, &comp, 0};
 static struct snd_soc_dai *dais[] = {&cpu, &codec};
-static struct snd_soc_dai_link link = {1, 1, MSM_BACKEND_DAI_SLIMBUS_0_RX};
+static struct snd_soc_dai_link link = {1, 1, MSM_BACKEND_DAI_SLIMBUS_0_RX, NULL};
 static struct snd_soc_pcm_runtime rtd = {&link, dais, &card, false},
     other = {&link, dais, &card, false};
 static struct snd_soc_dai fe_dai = {0, &cpu_drv, NULL, 0};
 static struct snd_soc_dai *fe_dais[] = {&fe_dai};
-static struct snd_soc_dai_link fe_link = {1, 0, 0};
+static struct snd_soc_dai_link fe_link = {1, 0, 0, NULL};
 static struct snd_soc_pcm_runtime fe = {&fe_link, fe_dais, &card, false};
 struct snd_pcm_substream { struct snd_soc_pcm_runtime *rtd; int stream; };
 struct snd_pcm_hw_params { unsigned rate, channels, format; };
@@ -232,6 +245,7 @@ struct snd_pcm_hw_params { unsigned rate, channels, format; };
 #define params_format(p) ((p)->format)
 struct snd_soc_ops {
     int (*startup)(struct snd_pcm_substream *);
+    void (*shutdown)(struct snd_pcm_substream *);
     int (*hw_params)(struct snd_pcm_substream *, struct snd_pcm_hw_params *);
     int (*prepare)(struct snd_pcm_substream *);
     int (*trigger)(struct snd_pcm_substream *, int);
@@ -334,7 +348,7 @@ static int zippo_afe_apply_tavil_config(const struct zippo_afe_tavil_config *cfg
     return apply_err;
 }
 static int zippo_afe_reapply_tavil_config(const struct zippo_afe_tavil_config *cfg, u64 epoch) {
-    assert(card.pcm_mutex);
+    assert(card.pcm_mutex && card.dapm_mutex);
     if (epoch != recovery_epoch) return -ESTALE;
     if (configured) return -EALREADY;
     int ret = zippo_afe_apply_tavil_config(cfg);
@@ -345,6 +359,54 @@ static bool zippo_afe_tavil_configured_in_epoch(u64 epoch) {
     return configured && epoch == recovery_epoch;
 }
 static bool zippo_afe_tavil_is_configured(void) { return configured; }
+static int capture_err;
+static int zippo_afe_capture_recovery_epoch(u64 *epoch) {
+    if (capture_err) return capture_err;
+    if (configured) return -EALREADY;
+    *epoch=recovery_epoch;
+    return 0;
+}
+#define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
+typedef int spinlock_t;
+#define spin_lock_init(p) (*(p)=0)
+#define spin_lock_irqsave(p,f) do { (f)=0; mutex_lock(p); } while (0)
+#define spin_unlock_irqrestore(p,f) do { (void)(f); mutex_unlock(p); } while (0)
+struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); };
+#define NOTIFY_OK 1
+static struct notifier_block *listener;
+static int register_err, register_calls, unregister_calls, cancel_calls;
+static int zippo_afe_register_recovery_notifier(struct notifier_block *nb) {
+    assert(!listener);
+    if (register_err) return register_err;
+    listener=nb; register_calls++;
+    return 0;
+}
+static int zippo_afe_unregister_recovery_notifier(struct notifier_block *nb) {
+    assert(listener==nb);
+    listener=NULL; unregister_calls++;
+    return 0;
+}
+struct work_struct { void (*fn)(struct work_struct *); };
+struct delayed_work { struct work_struct work; bool pending; };
+#define to_delayed_work(w) container_of(w,struct delayed_work,work)
+#define INIT_DELAYED_WORK(w,f) do { (w)->work.fn=(f); (w)->pending=false; } while (0)
+#define msecs_to_jiffies(ms) (ms)
+static int mock_wq, *system_freezable_wq=&mock_wq;
+static bool mod_delayed_work(int *q,struct delayed_work *w,unsigned delay) {
+    assert(q==system_freezable_wq && delay);
+    bool pending=w->pending; w->pending=true; return pending;
+}
+static bool queue_delayed_work(int *q,struct delayed_work *w,unsigned delay) {
+    assert(q==system_freezable_wq && delay);
+    if (w->pending) return false;
+    w->pending=true; return true;
+}
+static void cancel_delayed_work_sync(struct delayed_work *w) {
+    assert(!listener); w->pending=false; cancel_calls++;
+}
+static void run_delayed(struct delayed_work *w) {
+    assert(w->pending); w->pending=false; w->work.fn(&w->work);
+}
 static void zippo_afe_clear_tavil_config(void) {
     assert(!tavil.codec_mutex && (tavil.zippo_rx_lock || tavil.zippo_bus_lost));
     clear_calls++; configured = false; recovery_epoch++;
@@ -653,26 +715,83 @@ static void recovery_tests(void) {
     puts("Tavil card-wide quiescent APR-only recovery and physical reset fence: PASS");
 }
 static void composed_bind_tests(void) {
+    struct zippo_link_set set = {};
+    struct snd_soc_pcm_runtime bound = rtd;
+    struct snd_card alsa = {};
+    struct snd_pcm_substream front={&fe, SNDRV_PCM_STREAM_PLAYBACK};
+    set.links[ZIPPO_SLIM0_RX]=link;
+    set.links[ZIPPO_SLIM0_RX].init=zippo_tavil_bind_rx;
+    bound.dai_link=&set.links[ZIPPO_SLIM0_RX];
+    card.dai_link=set.links; card.num_links=ZIPPO_NUM_LINKS;
+    card.snd_card=&alsa;
+    zippo_tavil_recovery_init(&set.recovery);
     reset_graph();
     claim_err=-EIO;
     int claims=claim_calls;
-    assert(zippo_tavil_bind_rx(&rtd)==-EIO);
-    assert(claim_calls==claims+1);
+    assert(zippo_tavil_bind_rx(&bound)==-EIO);
+    assert(claim_calls==claims+1 && !listener);
     empty();
     claim_err=0;
     route_err=-EIO;
-    assert(zippo_tavil_bind_rx(&rtd)==-EIO);
-    assert(tavil.zippo_dapm_attempted && !tavil.zippo_dapm_ready);
+    assert(zippo_tavil_bind_rx(&bound)==-EIO);
+    assert(tavil.zippo_dapm_attempted && !tavil.zippo_dapm_ready && !listener);
     empty();
     /* ASoC would now tear down the component graph, not retry it. */
-    reset_graph(); route_err=0;
-    assert(zippo_tavil_bind_rx(&rtd)==0);
-    assert(tavil.zippo_dapm_ready && configured);
-    assert(zippo_tavil_bind_rx(&other)==-EBUSY);
-    assert(tavil.zippo_rx_owner==&rtd && configured);
-    zippo_tavil_rx_exit(&rtd);
+    reset_graph(); route_err=0; register_err=-ENOMEM;
+    assert(zippo_tavil_bind_rx(&bound)==-ENOMEM);
+    assert(!listener && !set.recovery.rtd);
     empty();
-    puts("Tavil composed RX/DAPM link init, rollback on failure: PASS");
+    reset_graph(); register_err=0;
+    assert(zippo_tavil_bind_rx(&bound)==0);
+    assert(tavil.zippo_dapm_ready && configured && listener);
+    assert(zippo_tavil_bind_rx(&other)==-EBUSY);
+    assert(tavil.zippo_rx_owner==&bound && configured);
+    assert(!set.recovery.work.pending && register_calls==1);
+    /* A reset-ready event is just a delayed wakeup, not a DSP call. */
+    configured=false; recovery_epoch++;
+    int sent=apply_calls;
+    assert(listener->notifier_call(listener,0,NULL)==NOTIFY_OK);
+    assert(set.recovery.work.pending && apply_calls==sent);
+    run_delayed(&set.recovery.work); /* bind not instantiated yet */
+    assert(set.recovery.work.pending && apply_calls==sent);
+    card.instantiated=true;
+    card.runtimes[0]=&bound; card.runtimes[1]=&fe; card.nruntimes=2;
+    alsa.power=3; run_delayed(&set.recovery.work);
+    assert(set.recovery.work.pending && apply_calls==sent);
+    alsa.power=SNDRV_CTL_POWER_D0;
+    fe_dai.active=1;
+    while (set.recovery.work.pending) run_delayed(&set.recovery.work);
+    assert(!set.recovery.attempts && apply_calls==sent && !configured);
+    /* Close replenishes the budget; no forced XRUN or stream restart. */
+    fe_dai.active=0;
+    zippo_tavil_fe_ops.shutdown(&front);
+    assert(set.recovery.work.pending);
+    apply_err=-EAGAIN;
+    run_delayed(&set.recovery.work);
+    assert(set.recovery.work.pending && !configured);
+    apply_err=0;
+    run_delayed(&set.recovery.work);
+    assert(configured && !set.recovery.work.pending);
+    configured=false; recovery_epoch++;
+    listener->notifier_call(listener,0,NULL);
+    capture_err=-ENETRESET;
+    run_delayed(&set.recovery.work);
+    assert(!set.recovery.work.pending);
+    capture_err=0;
+    listener->notifier_call(listener,0,NULL);
+    assert(set.recovery.work.pending);
+    /* Early cancellation must precede DAPM and owned RX teardown. */
+    zippo_tavil_pre_exit_rx(&bound);
+    assert(!listener && unregister_calls==1 && cancel_calls==1);
+    assert(!set.recovery.rtd && !set.recovery.work.pending && tavil.zippo_rx_owner==&bound);
+    zippo_tavil_fe_ops.shutdown(&front);
+    assert(!set.recovery.work.pending);
+    set.recovery.work.work.fn(&set.recovery.work.work);
+    zippo_tavil_unbind_rx(&bound);
+    assert(unregister_calls==1 && cancel_calls==1);
+    empty();
+    card.instantiated=false; card.nruntimes=0; card.dai_link=NULL; card.snd_card=NULL;
+    puts("Tavil event worker, bounded retries, bind failure and early cancellation: PASS");
 }
 static void stream_gate_tests(void) {
     struct snd_pcm_substream front={&fe, SNDRV_PCM_STREAM_PLAYBACK};
@@ -824,6 +943,9 @@ int main(void)
 
 def main():
     c = CODEC.read_text()
+    core = (ROOT / "sound/soc/soc-core.c").read_text()
+    cleanup = section(core, "static void soc_cleanup_card_resources(", "static void snd_soc_unbind_card(")
+    assert cleanup.index("rtd->dai_link->pre_exit(rtd)") < cleanup.index("snd_soc_dapm_shutdown(card)")
     s = SLIM.read_text()
     l = LINKS.read_text()
     source = "\n".join((
@@ -836,8 +958,9 @@ def main():
         section(c, "enum zippo_tavil_mclk_step {", "#endif"),
         section(c, "static struct tavil_priv *zippo_tavil_rx_priv(", "#endif"),
         section(s, "#define ZIPPO_SLIM0_RATE", "int zippo_tavil_slim0_direction("),
+        section(l, "enum zippo_link_index {", "/*\n * Start with the two regular"),
+        section(l, "#define ZIPPO_RECOVERY_DELAY_MS", "static bool zippo_node_available("),
         s[s.index("static int zippo_tavil_stream_gate("):],
-        section(l, "static int zippo_tavil_bind_rx(", "static const struct snd_soc_dai_link"),
         MAIN,
     ))
     with tempfile.TemporaryDirectory() as tmp:

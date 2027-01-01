@@ -853,7 +853,12 @@ struct snd_soc_dai_link {
 	struct snd_soc_dobj dobj; /* For topology */
 #endif
 
+	/* Stop asynchronous machine-link work before card graph teardown. */
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	ANDROID_KABI_USE(1, void (*pre_exit)(struct snd_soc_pcm_runtime *rtd));
+#else
 	ANDROID_KABI_RESERVE(1);
+#endif
 };
 
 static inline int snd_soc_link_num_ch_map(const struct snd_soc_dai_link *link)

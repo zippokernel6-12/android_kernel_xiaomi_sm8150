@@ -36,6 +36,18 @@ typedef uint64_t u64;
 #define WRITE_ONCE(x,v) ((x)=(v))
 #define READ_ONCE(x) (x)
 #define ADSP_MODULES_READY_AVS_STATE 5
+struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); };
+struct atomic_notifier_head { struct notifier_block *nb; };
+#define ATOMIC_NOTIFIER_HEAD(name) struct atomic_notifier_head name
+static int atomic_notifier_chain_register(struct atomic_notifier_head *head, struct notifier_block *nb) {
+ assert(!head->nb); head->nb=nb; return 0;
+}
+static int atomic_notifier_chain_unregister(struct atomic_notifier_head *head, struct notifier_block *nb) {
+ assert(head->nb==nb); head->nb=NULL; return 0;
+}
+static int atomic_notifier_call_chain(struct atomic_notifier_head *head, unsigned long event, void *data) {
+ return head->nb ? head->nb->notifier_call(head->nb,event,data) : 0;
+}
 struct { u32 param; } q6core_lcl;
 enum afe_config_type {
  AFE_SLIMBUS_SLAVE_PORT_CONFIG, AFE_SLIMBUS_SLAVE_CONFIG,
@@ -157,7 +169,6 @@ static void *dev_get_drvdata(struct device *d) { return d->drvdata; }
 static void wake_up(int *w) { (void)w; }
 """
 NOTIFIER_MOCK = r"""
-struct notifier_block { int unused; };
 #define SUBSYS_BEFORE_SHUTDOWN 2
 #define SUBSYS_AFTER_SHUTDOWN 3
 #define SUBSYS_AFTER_POWERUP 1
@@ -200,8 +211,16 @@ static void core_tests(void)
  assert(!zippo_core_state_reply && !q6core_lcl.param);
  assert(!zippo_core_state_lock);
 }
+static unsigned ready_events;
+static int ready_cb(struct notifier_block *nb, unsigned long event, void *data) {
+ assert(!zippo_afe_config_lock && zippo_afe_available_locked() && !zippo_afe_tavil_valid);
+ assert(!event && !data);
+ ready_events++; return 0;
+}
 int main(void)
 {
+ struct notifier_block ready_nb={.notifier_call=ready_cb};
+ assert(!zippo_afe_register_recovery_notifier(&ready_nb));
  int data=0;
  u64 ticket, newer;
  struct afe_param_cdc_reg_cfg_data regs={1,&data};
@@ -226,7 +245,9 @@ int main(void)
  assert(zippo_afe_capture_recovery_epoch(&ticket)==-ENETRESET);
  edge="modem"; assert(!apr_tal_rpmsg_probe(&modem));
  assert(zippo_afe_capture_recovery_epoch(&ticket)==-ENETRESET);
+ assert(!ready_events);
  edge="lpass"; assert(!apr_tal_rpmsg_probe(&rp));
+ assert(ready_events==1);
  assert(!zippo_afe_capture_recovery_epoch(&ticket));
  apr_tal_rpmsg_remove(&modem); /* modem does not change ADSP gate */
  assert(!zippo_afe_capture_recovery_epoch(&newer) && ticket==newer);
@@ -323,6 +344,7 @@ int main(void)
   * cannot reopen while asynchronous old APR deregistrations remain. */
  calls=0;
  struct notifier_block nb={0};
+ unsigned before_ready=ready_events;
  audio_notifier_ssr_adsp_cb(&nb,SUBSYS_BEFORE_SHUTDOWN,NULL);
  assert(zippo_afe_capture_recovery_epoch(&ticket)==-ENETRESET && nqueued==0);
  audio_notifier_ssr_adsp_cb(&nb,SUBSYS_AFTER_SHUTDOWN,NULL);
@@ -333,8 +355,9 @@ int main(void)
  assert(!apr_tal_rpmsg_probe(&rp));
  assert(zippo_afe_capture_recovery_epoch(&ticket)==-ENETRESET);
  drain_one();
- assert(zippo_afe_capture_recovery_epoch(&ticket)==-ENETRESET);
+ assert(zippo_afe_capture_recovery_epoch(&ticket)==-ENETRESET && ready_events==before_ready);
  drain_one();
+ assert(ready_events==before_ready+1);
  assert(!zippo_afe_apr_pending && !zippo_afe_capture_recovery_epoch(&ticket));
  assert(!zippo_afe_reapply_tavil_config(&cfg,ticket) && calls==4);
  /* Channel-only loss stays fenced after re-probe until ADSP UP. */
@@ -364,6 +387,11 @@ int main(void)
  assert(!zippo_afe_apr_pending && zippo_afe_apr_failed);
  apr_adsp_up();
  assert(zippo_afe_capture_recovery_epoch(&ticket)==-ENETRESET);
+ before_ready=ready_events;
+ assert(!zippo_afe_unregister_recovery_notifier(&ready_nb));
+ zippo_afe_apr_failed=false;
+ apr_adsp_up();
+ assert(ready_events==before_ready);
  zippo_afe_set_live(false);
  assert(zippo_afe_capture_recovery_epoch(&ticket)==-ENETRESET);
  assert(!zippo_afe_tavil_is_configured() && !afe_configured_cmd);

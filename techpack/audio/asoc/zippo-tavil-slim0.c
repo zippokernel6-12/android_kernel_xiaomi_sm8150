@@ -130,6 +130,7 @@ static int zippo_tavil_fe_hw_params(struct snd_pcm_substream *substream,
 
 const struct snd_soc_ops zippo_tavil_fe_ops = {
 	.startup = zippo_tavil_stream_gate,
+	.shutdown = zippo_tavil_stream_closed,
 	.hw_params = zippo_tavil_fe_hw_params,
 	.prepare = zippo_tavil_stream_gate,
 	.trigger = zippo_tavil_stream_trigger,
@@ -187,6 +188,7 @@ static int zippo_tavil_slim0_hw_params(struct snd_pcm_substream *substream,
 
 const struct snd_soc_ops zippo_tavil_slim0_ops = {
 	.startup = zippo_tavil_stream_gate,
+	.shutdown = zippo_tavil_stream_closed,
 	.hw_params = zippo_tavil_slim0_hw_params,
 	.prepare = zippo_tavil_stream_gate,
 	.trigger = zippo_tavil_stream_trigger,

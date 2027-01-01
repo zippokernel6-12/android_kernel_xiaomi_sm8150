@@ -1967,3 +1967,88 @@ allowing only the read-only AFE gate dependency and checking the
 new callback references. ARM64 compile/link remains CI-only.
 No Android repository changes, DT changes, vendor blobs, physical
 hardware activation/test, boot image or flashing.
+
+### Inactive-card ADSP readiness worker and early unbind fence
+
+The composed link init and stream admission at
+06a9c09eaebfc4a37c7f98ddaba16914a17813d2 passed Image
+(53176570085), Kbuild (53176570089) and DTB (53176570134).
+All three were expected from the changed techpack/audio paths,
+both filtered workflows and the unfiltered DTB workflow.
+
+Rechecked Lenovo LineageOS sm8150.c
+(5ec6f5cefe75eb3983a8413cb63a2718f64f4c20),
+sm8150_notifier_service_cb and msm_adsp_power_up_config_work.
+The old UP callback queues replay using a global platform/codec
+pointer; it does not establish a safe 6.12 runtime lifetime.
+Use the target's existing ADSP/APR and RPMSG events instead.
+The AFE-side atomic notifier only emits a wakeup when the local AFE
+gate is live, not resetting, ADSP UP, the channel present and every
+reset retirement successful and finished, with the batch invalid.
+Call listeners outside the AFE spinlock; the notification is not a
+recovery ticket or proof of CORE readiness. No physical codec DOWN
+event or explicit AFE clear directly queues replay.
+
+The constructed link array owns a freezable delayed worker and
+notifier. Register only after the actual RX map/AFE and DAPM graph
+are ready, and unwind RX on registration failure. After registration,
+check for an intervening invalidation. The worker uses the original
+RX runtime, requires an instantiated D0 card, captures a fresh AFE
+epoch and invokes the existing APR-only replay. DPCM and DAPM
+mutexes serialize new PCM activity and graph power changes with
+replay (DPCM -> DAPM -> RX -> codec); no active DAI, pending
+playback powerdown, MCLK vote, stale SLIM map or physical loss may
+be accepted. Readiness or idle failures get at most eight attempts
+per wakeup (100 ms initial delay, 250 ms retry). A new readiness
+event or an FE/BE close while invalid can replenish this budget;
+offline, stale epoch or physical-loss results do not self-poll.
+No stream is forcibly stopped, reopened, or restarted. An open
+stream may prevent replay until userspace closes it; no online
+state notification or XRUN policy is implemented yet.
+
+The target 6.12 soc_cleanup_card_resources normally disconnects
+the card and shuts DAPM down before link exit. Provide a
+ZIPPO_AUDIO_MACHINE_LINKS-only optional pre_exit callback in the
+existing snd_soc_dai_link Android KABI reserved slot, invoked on
+initialized links before disconnect and graph shutdown. This
+preserves the ARM64 field size/alignment; no general Android ABI
+certification is implied. Close the per-link queue gate, unregister
+the atomic observer (joins callbacks) and cancel_delayed_work_sync
+before releasing the graph or owned RX resources. Ordinary link
+exit repeats the stop check idempotently and also handles the
+soc_init_pcm_runtime failure path before initialized is set.
+ASoC client serialization owns bind/unbind; the worker never
+acquires client_mutex or the card bind mutex. The future card
+must use the original constructed links, not copy them. Keep
+the worker inactive until the card is instantiated. Independent
+physical codec/remove and APR ACK/handle lifetime hazards still
+require separate review; no physical stream shutdown is proven.
+
+Read-only comparison: Raphael Audio HAL remains
+7841978f044a9ef42d25ae986ae6e57e98e16f1a; no repeat diff needed.
+Raphael sound-trigger raphael-gcs HEAD
+3ba82fdbf88862bdb813ffdbee9d32c57dfeb302 defines
+dbg_trace_max_lab_reads once for -fno-common; its
+f29b6c2aa550e7cedf623c4d2dd8ba333d08c70b removes raw KERNEL_OBJ/usr
+include paths/dependencies in favor of generated UAPI header
+libraries. The official Lenovo common lineage-24.0 and authorized
+common branch remain ad80a6f5272d843ced8c4cd734b35e2ea3a28cac
+and 55dd23350454df67b24af5e2e4d9f3759bd046e6, with the same
+audio BoardConfig lines. Flag the ST HAL generated-header/library
+dependency for the later full Android build; these specific Raphael
+diffs do not establish that the Lenovo build has the same failure
+or justify importing a foreign HAL/board patch.
+
+Both actual-source host regressions pass, including readiness
+notification only after final retirement, modem isolation,
+notification removal, retry exhaustion, idle-after-close,
+notifier init failure and queued/late work cancellation before
+RX exit. YAML/Bash checks passed. Both ARM64 workflows check
+the new notifier, epoch and cancellation dependencies and
+retain the [no card registration/physical resource calls] guard;
+Kbuild now also compiles soc-core.o. ARM64 compile/link remains
+CI-only. No Android repository writes, vendor blobs, DT status
+changes, new card registration, physical hardware tests, boot
+image or flashing. Next: review safe userspace card state and
+active-stream shutdown/late ACK behavior, then prepare a
+registration path still gated by disabled Zippo DT.

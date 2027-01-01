@@ -6,6 +6,7 @@
 #include <linux/debugfs.h>
 #include <linux/kernel.h>
 #include <linux/spinlock.h>
+#include <linux/notifier.h>
 #include <linux/kthread.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
@@ -401,6 +402,20 @@ static bool zippo_afe_apr_channel;
 static unsigned int zippo_afe_apr_pending;
 static bool zippo_afe_apr_failed;
 
+/* Listeners only queue process-context work; never call back into APR. */
+static ATOMIC_NOTIFIER_HEAD(zippo_afe_recovery_chain);
+static void zippo_afe_recovery_notify(void);
+
+int zippo_afe_register_recovery_notifier(struct notifier_block *nb)
+{
+	return atomic_notifier_chain_register(&zippo_afe_recovery_chain, nb);
+}
+
+int zippo_afe_unregister_recovery_notifier(struct notifier_block *nb)
+{
+	return atomic_notifier_chain_unregister(&zippo_afe_recovery_chain, nb);
+}
+
 static void zippo_afe_apr_invalidate_locked(void)
 {
 	zippo_afe_epoch++;
@@ -422,6 +437,8 @@ void zippo_afe_apr_event(bool up)
 	if (!up)
 		zippo_afe_apr_invalidate_locked();
 	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+	if (up)
+		zippo_afe_recovery_notify();
 }
 
 void zippo_afe_apr_channel_event(bool up)
@@ -436,6 +453,8 @@ void zippo_afe_apr_channel_event(bool up)
 		zippo_afe_apr_invalidate_locked();
 	}
 	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+	if (up)
+		zippo_afe_recovery_notify();
 }
 
 /*
@@ -465,6 +484,8 @@ void zippo_afe_apr_reset_work_end(bool ok)
 	if (!ok)
 		zippo_afe_apr_failed = true;
 	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+	if (ok)
+		zippo_afe_recovery_notify();
 }
 #endif
 
@@ -477,6 +498,22 @@ static bool zippo_afe_available_locked(void)
 #endif
 	return zippo_afe_live && !zippo_afe_resets;
 }
+
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+static void zippo_afe_recovery_notify(void)
+{
+	unsigned long flags;
+	bool ready;
+
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	ready = zippo_afe_available_locked() && !zippo_afe_tavil_valid;
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+
+	/* An event is only a wakeup. The worker must capture a fresh epoch. */
+	if (ready)
+		atomic_notifier_call_chain(&zippo_afe_recovery_chain, 0, NULL);
+}
+#endif
 
 #define ZIPPO_AFE_TAVIL_MASK (BIT(AFE_CDC_REGISTERS_CONFIG) | \
 			     BIT(AFE_CDC_REGISTER_PAGE_CONFIG) | \
@@ -501,6 +538,9 @@ void zippo_afe_reset_end(void)
 	spin_lock_irqsave(&zippo_afe_config_lock, flags);
 	zippo_afe_resets--;
 	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	zippo_afe_recovery_notify();
+#endif
 }
 
 static void zippo_afe_set_live(bool live)
@@ -513,6 +553,10 @@ static void zippo_afe_set_live(bool live)
 	afe_configured_cmd = 0;
 	zippo_afe_tavil_valid = false;
 	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	if (live)
+		zippo_afe_recovery_notify();
+#endif
 }
 
 static int zippo_afe_begin_config(unsigned long mask, u64 *epoch,

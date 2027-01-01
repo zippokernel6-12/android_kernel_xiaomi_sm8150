@@ -2108,6 +2108,12 @@ static void soc_cleanup_card_resources(struct snd_soc_card *card)
 {
 	struct snd_soc_pcm_runtime *rtd, *n;
 
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	/* Join link-owned workers before DAPM shutdown or component removal. */
+	for_each_card_rtds(card, rtd)
+		if (rtd->initialized && rtd->dai_link->pre_exit)
+			rtd->dai_link->pre_exit(rtd);
+#endif
 	if (card->snd_card)
 		snd_card_disconnect_sync(card->snd_card);
 

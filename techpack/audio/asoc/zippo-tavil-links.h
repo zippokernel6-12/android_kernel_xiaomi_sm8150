@@ -17,6 +17,7 @@ int zippo_tavil_slim0_fixup(struct snd_soc_pcm_runtime *rtd,
 			    struct snd_pcm_hw_params *params);
 extern const struct snd_soc_ops zippo_tavil_slim0_ops;
 extern const struct snd_soc_ops zippo_tavil_fe_ops;
+void zippo_tavil_stream_closed(struct snd_pcm_substream *substream);
 
 /*
  * Prepare per-device links, not a registered card. On success, the

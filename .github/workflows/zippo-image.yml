@@ -228,7 +228,8 @@ jobs:
             exit 1
           fi
           llvm-nm --undefined-only "$link_obj" > out/zippo-tavil-links-undefined.txt
-          if grep -E ' (.*snd_soc_.*register_card|.*platform_driver_register|.*pinctrl_.*|.*regulator_.*|.*clk_.*|.*afe_.*|.*fsa4480_.*)$' out/zippo-tavil-links-undefined.txt; then
+          # Only local readiness, epoch capture and notifier bookkeeping.
+          if grep -E ' (.*snd_soc_.*register_card|.*platform_driver_register|.*pinctrl_.*|.*regulator_.*|.*clk_.*|.*afe_.*|.*fsa4480_.*)$' out/zippo-tavil-links-undefined.txt | grep -v -E ' U zippo_afe_(capture_recovery_epoch|tavil_is_configured|register_recovery_notifier|unregister_recovery_notifier)$'; then
             echo "Unexpected hardware or card-registration dependency"
             exit 1
           fi
@@ -257,13 +258,14 @@ jobs:
           grep -w zippo_tavil_slim0_fixup out/zippo-tavil-links-undefined.txt
           grep -w zippo_tavil_slim0_ops out/zippo-tavil-links-undefined.txt
           grep -w zippo_tavil_fe_ops out/zippo-tavil-links-undefined.txt
-          for sym in zippo_tavil_rx_init zippo_tavil_rx_exit zippo_tavil_prepare_dapm; do
+          for sym in zippo_tavil_rx_init zippo_tavil_rx_exit zippo_tavil_prepare_dapm zippo_tavil_recover_afe zippo_afe_capture_recovery_epoch zippo_afe_tavil_is_configured zippo_afe_register_recovery_notifier zippo_afe_unregister_recovery_notifier cancel_delayed_work_sync; do
             grep -w "$sym" out/zippo-tavil-links-undefined.txt
           done
           grep -w snd_soc_dai_active out/zippo-tavil-rx-undefined.txt
           grep -w zippo_afe_tavil_is_configured out/zippo-tavil-slim0-undefined.txt
+          grep -w zippo_tavil_stream_closed out/zippo-tavil-slim0-undefined.txt
           llvm-nm --defined-only out/techpack/audio/dsp/q6afe.o > out/zippo-afe-defined.txt
-          for sym in zippo_afe_apply_tavil_config zippo_afe_tavil_is_configured zippo_afe_clear_tavil_config zippo_afe_reset_begin zippo_afe_reset_end zippo_afe_capture_recovery_epoch zippo_afe_reapply_tavil_config zippo_afe_tavil_configured_in_epoch zippo_afe_apr_event zippo_afe_apr_channel_event zippo_afe_apr_reset_work_begin zippo_afe_apr_reset_work_end; do
+          for sym in zippo_afe_apply_tavil_config zippo_afe_tavil_is_configured zippo_afe_clear_tavil_config zippo_afe_reset_begin zippo_afe_reset_end zippo_afe_capture_recovery_epoch zippo_afe_reapply_tavil_config zippo_afe_tavil_configured_in_epoch zippo_afe_apr_event zippo_afe_apr_channel_event zippo_afe_apr_reset_work_begin zippo_afe_apr_reset_work_end zippo_afe_register_recovery_notifier zippo_afe_unregister_recovery_notifier; do
             grep -w "$sym" out/zippo-afe-defined.txt
           done
           llvm-nm --undefined-only out/techpack/audio/dsp/q6core.o > out/zippo-core-undefined.txt

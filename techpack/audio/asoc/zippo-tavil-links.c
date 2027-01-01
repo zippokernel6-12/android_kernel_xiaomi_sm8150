@@ -4,6 +4,12 @@
 #include <linux/err.h>
 #include <linux/errno.h>
 #include <linux/of.h>
+#include <linux/jiffies.h>
+#include <linux/notifier.h>
+#include <linux/spinlock.h>
+#include <linux/workqueue.h>
+#include <dsp/q6afe-v2.h>
+#include <dsp/zippo-afe-transport.h>
 #include <linux/string.h>
 #include <sound/soc.h>
 #include "msm-pcm-routing-v2.h"
@@ -16,25 +22,6 @@ enum zippo_link_index {
 	ZIPPO_SLIM0_TX,
 	ZIPPO_NUM_LINKS,
 };
-
-/*
- * ASoC does not call link exit when link init itself fails. If the
- * graph setup fails after RX has acquired resources, unwind the owner
- * here and propagate the failure so the complete graph is destroyed.
- */
-static int zippo_tavil_bind_rx(struct snd_soc_pcm_runtime *rtd)
-{
-	int ret;
-
-	ret = zippo_tavil_rx_init(rtd);
-	if (ret)
-		return ret;
-
-	ret = zippo_tavil_prepare_dapm(rtd);
-	if (ret)
-		zippo_tavil_rx_exit(rtd);
-	return ret;
-}
 
 /*
  * Start with the two regular multimedia FEs and the direct Tavil SLIM0
@@ -85,12 +72,207 @@ static const struct snd_soc_dai_link zippo_link_templates[] = {
 	},
 };
 
+#define ZIPPO_RECOVERY_DELAY_MS 100
+#define ZIPPO_RECOVERY_RETRY_MS 250
+#define ZIPPO_RECOVERY_ATTEMPTS 8
+
+struct zippo_tavil_recovery {
+	struct notifier_block notifier;
+	struct delayed_work work;
+	spinlock_t lock;
+	struct snd_soc_pcm_runtime *rtd;
+	unsigned int attempts;
+};
+
 struct zippo_link_set {
 	struct snd_soc_dai_link links[ZIPPO_NUM_LINKS];
 	struct snd_soc_dai_link_component cpus[ZIPPO_NUM_LINKS];
 	struct snd_soc_dai_link_component codecs[ZIPPO_NUM_LINKS];
 	struct snd_soc_dai_link_component platforms[ZIPPO_NUM_LINKS];
+	struct zippo_tavil_recovery recovery;
 };
+
+static struct zippo_tavil_recovery *
+zippo_tavil_rx_recovery(struct snd_soc_pcm_runtime *rtd)
+{
+	struct zippo_link_set *set;
+
+	set = container_of(rtd->dai_link, struct zippo_link_set,
+			   links[ZIPPO_SLIM0_RX]);
+	return &set->recovery;
+}
+
+/*
+ * An atomic ready notification or stream close replenishes a bounded
+ * retry budget. The lock also excludes every enqueue after stop.
+ */
+static void zippo_tavil_queue_recovery(struct zippo_tavil_recovery *recovery)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&recovery->lock, flags);
+	if (recovery->rtd) {
+		recovery->attempts = ZIPPO_RECOVERY_ATTEMPTS;
+		mod_delayed_work(system_freezable_wq, &recovery->work,
+				 msecs_to_jiffies(ZIPPO_RECOVERY_DELAY_MS));
+	}
+	spin_unlock_irqrestore(&recovery->lock, flags);
+}
+
+static int zippo_tavil_recovery_event(struct notifier_block *nb,
+				    unsigned long event, void *data)
+{
+	struct zippo_tavil_recovery *recovery;
+
+	recovery = container_of(nb, struct zippo_tavil_recovery, notifier);
+	zippo_tavil_queue_recovery(recovery);
+	return NOTIFY_OK;
+}
+
+static void zippo_tavil_recovery_work(struct work_struct *work)
+{
+	struct zippo_tavil_recovery *recovery;
+	struct snd_soc_pcm_runtime *rtd;
+	unsigned long flags;
+	u64 epoch;
+	int ret;
+
+	recovery = container_of(to_delayed_work(work),
+				struct zippo_tavil_recovery, work);
+	spin_lock_irqsave(&recovery->lock, flags);
+	rtd = recovery->rtd;
+	if (!rtd || !recovery->attempts) {
+		spin_unlock_irqrestore(&recovery->lock, flags);
+		return;
+	}
+	recovery->attempts--;
+	spin_unlock_irqrestore(&recovery->lock, flags);
+
+	/* Link exit joins this work before releasing the runtime. */
+	if (!snd_soc_card_is_instantiated(rtd->card) ||
+	    !rtd->card->snd_card ||
+	    snd_power_get_state(rtd->card->snd_card) != SNDRV_CTL_POWER_D0) {
+		ret = -EAGAIN;
+	} else {
+		ret = zippo_afe_capture_recovery_epoch(&epoch);
+		if (!ret)
+			ret = zippo_tavil_recover_afe(rtd, epoch);
+	}
+
+	/* An offline/new epoch needs a new readiness event, not polling. */
+	if (ret != -EAGAIN && ret != -EBUSY)
+		return;
+
+	spin_lock_irqsave(&recovery->lock, flags);
+	if (recovery->rtd && recovery->attempts)
+		queue_delayed_work(system_freezable_wq, &recovery->work,
+				   msecs_to_jiffies(ZIPPO_RECOVERY_RETRY_MS));
+	spin_unlock_irqrestore(&recovery->lock, flags);
+}
+
+static void zippo_tavil_recovery_init(struct zippo_tavil_recovery *recovery)
+{
+	spin_lock_init(&recovery->lock);
+	INIT_DELAYED_WORK(&recovery->work, zippo_tavil_recovery_work);
+	recovery->notifier.notifier_call = zippo_tavil_recovery_event;
+}
+
+static int zippo_tavil_recovery_start(struct zippo_tavil_recovery *recovery,
+				     struct snd_soc_pcm_runtime *rtd)
+{
+	unsigned long flags;
+	int ret;
+
+	spin_lock_irqsave(&recovery->lock, flags);
+	if (recovery->rtd) {
+		spin_unlock_irqrestore(&recovery->lock, flags);
+		return -EBUSY;
+	}
+	recovery->rtd = rtd;
+	spin_unlock_irqrestore(&recovery->lock, flags);
+
+	ret = zippo_afe_register_recovery_notifier(&recovery->notifier);
+	if (ret) {
+		spin_lock_irqsave(&recovery->lock, flags);
+		recovery->rtd = NULL;
+		spin_unlock_irqrestore(&recovery->lock, flags);
+		return ret;
+	}
+
+	/* Catch invalidation between graph init and notifier registration. */
+	if (!zippo_afe_tavil_is_configured())
+		zippo_tavil_queue_recovery(recovery);
+	return 0;
+}
+
+static void zippo_tavil_recovery_stop(struct zippo_tavil_recovery *recovery,
+				      struct snd_soc_pcm_runtime *rtd)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&recovery->lock, flags);
+	if (recovery->rtd != rtd) {
+		spin_unlock_irqrestore(&recovery->lock, flags);
+		return;
+	}
+	recovery->rtd = NULL;
+	recovery->attempts = 0;
+	spin_unlock_irqrestore(&recovery->lock, flags);
+
+	/* Unregister waits for in-flight atomic callbacks; no new enqueue. */
+	zippo_afe_unregister_recovery_notifier(&recovery->notifier);
+	cancel_delayed_work_sync(&recovery->work);
+}
+
+/*
+ * ASoC does not call link exit when link init itself fails. If graph
+ * or notifier setup fails after RX has acquired resources, unwind the
+ * owner here and propagate the failure so the entire bind is destroyed.
+ */
+static int zippo_tavil_bind_rx(struct snd_soc_pcm_runtime *rtd)
+{
+	int ret;
+
+	ret = zippo_tavil_rx_init(rtd);
+	if (ret)
+		return ret;
+
+	ret = zippo_tavil_prepare_dapm(rtd);
+	if (!ret)
+		ret = zippo_tavil_recovery_start(zippo_tavil_rx_recovery(rtd), rtd);
+	if (ret)
+		zippo_tavil_rx_exit(rtd);
+	return ret;
+}
+
+static void zippo_tavil_pre_exit_rx(struct snd_soc_pcm_runtime *rtd)
+{
+	zippo_tavil_recovery_stop(zippo_tavil_rx_recovery(rtd), rtd);
+}
+
+static void zippo_tavil_unbind_rx(struct snd_soc_pcm_runtime *rtd)
+{
+	/* Also handles failures after link init but before rtd->initialized. */
+	zippo_tavil_pre_exit_rx(rtd);
+	zippo_tavil_rx_exit(rtd);
+}
+
+void zippo_tavil_stream_closed(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_card *card = rtd->card;
+	struct zippo_link_set *set;
+
+	if (!snd_soc_card_is_instantiated(card) ||
+	    zippo_afe_tavil_is_configured())
+		return;
+	/* All four callbacks belong to the same constructed link array. */
+	if (!card->dai_link || card->num_links != ZIPPO_NUM_LINKS ||
+	    card->dai_link[ZIPPO_SLIM0_RX].init != zippo_tavil_bind_rx)
+		return;
+	set = container_of(card->dai_link, struct zippo_link_set, links[0]);
+	zippo_tavil_queue_recovery(&set->recovery);
+}
 
 static bool zippo_node_available(struct device_node *np)
 {
@@ -279,7 +461,8 @@ int zippo_tavil_prepare_links(struct device *dev,
 	set->codecs[ZIPPO_SLIM0_RX].dai_name = "tavil_rx1";
 	set->codecs[ZIPPO_SLIM0_TX].dai_name = "tavil_tx1";
 	set->links[ZIPPO_SLIM0_RX].init = zippo_tavil_bind_rx;
-	set->links[ZIPPO_SLIM0_RX].exit = zippo_tavil_rx_exit;
+	set->links[ZIPPO_SLIM0_RX].pre_exit = zippo_tavil_pre_exit_rx;
+	set->links[ZIPPO_SLIM0_RX].exit = zippo_tavil_unbind_rx;
 	for (i = ZIPPO_SLIM0_RX; i <= ZIPPO_SLIM0_TX; i++) {
 		set->codecs[i].name = "tavil_codec";
 		set->platforms[i].of_node = routing;
@@ -287,6 +470,7 @@ int zippo_tavil_prepare_links(struct device *dev,
 		set->links[i].ops = &zippo_tavil_slim0_ops;
 	}
 
+	zippo_tavil_recovery_init(&set->recovery);
 	devres_remove_group(dev, group);
 	*links = set->links;
 	*num_links = ZIPPO_NUM_LINKS;

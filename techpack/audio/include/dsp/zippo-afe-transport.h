@@ -5,7 +5,11 @@
 #include <linux/types.h>
 
 #ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
-/* Event bookkeeping only; no synchronous DSP I/O or card callbacks. */
+struct notifier_block;
+/* Atomic listener only queues work; unregister before freeing it. */
+int zippo_afe_register_recovery_notifier(struct notifier_block *nb);
+int zippo_afe_unregister_recovery_notifier(struct notifier_block *nb);
+/* Event bookkeeping only; no synchronous DSP I/O. */
 void zippo_afe_apr_event(bool up);
 void zippo_afe_apr_channel_event(bool up);
 void zippo_afe_apr_reset_work_begin(void);
