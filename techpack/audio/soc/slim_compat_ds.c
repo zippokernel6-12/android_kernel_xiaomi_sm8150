@@ -56,6 +56,10 @@ static LIST_HEAD(dslim_devs);
 static LIST_HEAD(dslim_drivers);
 static DEFINE_MUTEX(dslim_lock);
 
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+static void dslim_release_channels(struct slim_device *sb);
+#endif
+
 static struct dslim_ctrl *dslim_get_ctrl(void *up_ctrl)
 {
 	struct dslim_ctrl *c;
@@ -118,6 +122,10 @@ static void dslim_probe_work(struct work_struct *work)
 	 */
 	sb->dev.driver = &drv->driver;
 	ret = drv->probe(sb);
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+	if (ret)
+		dslim_release_channels(sb);
+#endif
 
 	mutex_lock(&dslim_lock);
 	d->probing = false;
@@ -355,6 +363,9 @@ void dslim_up_remove(void *up)
 	cancel_work_sync(&d->recover_work);
 	if (d->bound && d->sb->driver && d->sb->driver->remove)
 		d->sb->driver->remove(d->sb);
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+	dslim_release_channels(d->sb);
+#endif
 	d->sb->dev.driver = NULL;	/* never bound through the driver core */
 	device_del(&d->sb->dev);
 	put_device(&d->sb->dev);
@@ -430,6 +441,9 @@ void slim_driver_unregister(struct slim_driver *drv)
 		cancel_work_sync(&d->recover_work);
 		if (d->bound && drv->remove)
 			drv->remove(d->sb);
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+		dslim_release_channels(d->sb);
+#endif
 		d->bound = false;
 		d->sb->dev.driver = NULL;
 		d->sb->driver = NULL;
@@ -502,6 +516,9 @@ void slim_remove_device(struct slim_device *sbdev)
 	if (!d)
 		return;
 
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+	dslim_release_channels(sbdev);
+#endif
 	device_del(&sbdev->dev);
 	put_device(&sbdev->dev);
 	kfree(d);
@@ -599,6 +616,9 @@ EXPORT_SYMBOL(slim_reservemsg_bw);
 #define DSLIM_MAX_GRP_CH	32
 
 struct dslim_ch {
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+	struct slim_device *owner;
+#endif
 	bool used;
 	bool defined;
 	struct slim_ch prop;
@@ -632,7 +652,18 @@ EXPORT_SYMBOL(slim_get_slaveport);
 
 int slim_query_ch(struct slim_device *sb, u8 chan, u16 *chanh)
 {
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+	if (!sb || !chanh)
+		return -EINVAL;
+#endif
 	mutex_lock(&dslim_ch_lock);
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+	if (dslim_chs[chan].used) {
+		mutex_unlock(&dslim_ch_lock);
+		return -EBUSY;
+	}
+	dslim_chs[chan].owner = sb;
+#endif
 	dslim_chs[chan].used = true;
 	mutex_unlock(&dslim_ch_lock);
 	*chanh = chan;
@@ -644,11 +675,18 @@ int slim_alloc_ch(struct slim_device *sb, u16 *chanh)
 {
 	int i;
 
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+	if (!sb || !chanh)
+		return -EINVAL;
+#endif
 	mutex_lock(&dslim_ch_lock);
 	/* data channels the apps side may use: above the ADSP's own */
 	for (i = DSLIM_MAX_CH - 1; i > 0; i--) {
 		if (!dslim_chs[i].used) {
 			dslim_chs[i].used = true;
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+			dslim_chs[i].owner = sb;
+#endif
 			*chanh = i;
 			mutex_unlock(&dslim_ch_lock);
 			return 0;
@@ -664,11 +702,59 @@ int slim_dealloc_ch(struct slim_device *sb, u16 chanh)
 	if (chanh >= DSLIM_MAX_CH)
 		return -EINVAL;
 	mutex_lock(&dslim_ch_lock);
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+	if (!sb || !dslim_chs[chanh].used ||
+	    dslim_chs[chanh].owner != sb) {
+		mutex_unlock(&dslim_ch_lock);
+		return -EINVAL;
+	}
+	if (dslim_chs[chanh].grph) {
+		mutex_unlock(&dslim_ch_lock);
+		return -EBUSY;
+	}
+#endif
 	memset(&dslim_chs[chanh], 0, sizeof(dslim_chs[chanh]));
 	mutex_unlock(&dslim_ch_lock);
 	return 0;
 }
 EXPORT_SYMBOL(slim_dealloc_ch);
+
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+/* With dslim_ch_lock held. Remove the group, not its channel claims. */
+static void dslim_release_group(struct dslim_grp *g)
+{
+	int i;
+
+	rslim_stream_stop(g->stream);
+	for (i = 0; i < g->nchans; i++) {
+		struct dslim_ch *ch = &dslim_chs[g->chans[i]];
+
+		ch->defined = false;
+		ch->connected = false;
+		ch->port_h = 0;
+		ch->grph = 0;
+	}
+	memset(g, 0, sizeof(*g));
+}
+
+/* Last-resort cleanup before the downstream device loses its lifetime. */
+static void dslim_release_channels(struct slim_device *sb)
+{
+	int i;
+
+	mutex_lock(&dslim_ch_lock);
+	for (i = 0; i < DSLIM_MAX_CH; i++) {
+		struct dslim_ch *ch = &dslim_chs[i];
+
+		if (ch->owner != sb)
+			continue;
+		if (ch->grph)
+			dslim_release_group(&dslim_grps[ch->grph & ~DSLIM_GRP]);
+		memset(ch, 0, sizeof(*ch));
+	}
+	mutex_unlock(&dslim_ch_lock);
+}
+#endif
 
 int slim_define_ch(struct slim_device *sb, struct slim_ch *prop, u16 *chanh,
 		   u8 nchan, bool grp, u16 *grph)
@@ -678,11 +764,31 @@ int slim_define_ch(struct slim_device *sb, struct slim_ch *prop, u16 *chanh,
 
 	if (!nchan || nchan > DSLIM_MAX_GRP_CH)
 		return -EINVAL;
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+	if (!sb || !prop || !chanh || (grp && !grph))
+		return -EINVAL;
+#endif
 	for (i = 0; i < nchan; i++)
 		if (chanh[i] >= DSLIM_MAX_CH)
 			return -EINVAL;
 
 	mutex_lock(&dslim_ch_lock);
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+	for (i = 0; i < nchan; i++) {
+		struct dslim_ch *ch = &dslim_chs[chanh[i]];
+		int j;
+
+		if (!ch->used || ch->owner != sb || ch->grph) {
+			mutex_unlock(&dslim_ch_lock);
+			return -EINVAL;
+		}
+		for (j = 0; j < i; j++)
+			if (chanh[j] == chanh[i]) {
+				mutex_unlock(&dslim_ch_lock);
+				return -EINVAL;
+			}
+	}
+#endif
 	g = &dslim_grps[chanh[0]];
 	if (g->stream) {
 		mutex_unlock(&dslim_ch_lock);
@@ -706,11 +812,19 @@ int slim_define_ch(struct slim_device *sb, struct slim_ch *prop, u16 *chanh,
 }
 EXPORT_SYMBOL(slim_define_ch);
 
-static int dslim_connect(u32 ph, u16 chanh, enum slim_port_flow flow)
+static int dslim_connect(struct slim_device *sb, u32 ph, u16 chanh,
+			  enum slim_port_flow flow)
 {
 	if (chanh >= DSLIM_MAX_CH || DSLIM_PH_FLOW(ph) != flow)
 		return -EINVAL;
 	mutex_lock(&dslim_ch_lock);
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+	if (!sb || dslim_chs[chanh].owner != sb ||
+	    !dslim_chs[chanh].defined || DSLIM_PH_LA(ph) != sb->laddr) {
+		mutex_unlock(&dslim_ch_lock);
+		return -EINVAL;
+	}
+#endif
 	dslim_chs[chanh].port_h = ph;
 	dslim_chs[chanh].connected = true;
 	mutex_unlock(&dslim_ch_lock);
@@ -719,7 +833,7 @@ static int dslim_connect(u32 ph, u16 chanh, enum slim_port_flow flow)
 
 int slim_connect_src(struct slim_device *sb, u32 srch, u16 chanh)
 {
-	return dslim_connect(srch, chanh, SLIM_SRC);
+	return dslim_connect(sb, srch, chanh, SLIM_SRC);
 }
 EXPORT_SYMBOL(slim_connect_src);
 
@@ -730,7 +844,7 @@ int slim_connect_sink(struct slim_device *sb, u32 *sinkh, int nsink,
 
 	/* one port per channel: what the msm-5.4 codecs do */
 	for (i = 0; i < nsink && !ret; i++)
-		ret = dslim_connect(sinkh[i], chanh, SLIM_SINK);
+		ret = dslim_connect(sb, sinkh[i], chanh, SLIM_SINK);
 	return ret;
 }
 EXPORT_SYMBOL(slim_connect_sink);
@@ -769,6 +883,9 @@ int slim_disconnect_ports(struct slim_device *sb, u32 *ph, int nph)
 	for (i = 0; i < nph; i++)
 		for (c = 0; c < DSLIM_MAX_CH; c++)
 			if (dslim_chs[c].connected &&
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+			    dslim_chs[c].owner == sb &&
+#endif
 			    dslim_chs[c].port_h == ph[i]) {
 				dslim_chs[c].connected = false;
 				dslim_stop_if_idle(&dslim_chs[c]);
@@ -874,12 +991,27 @@ int slim_control_ch(struct slim_device *sb, u16 grpchanh,
 	if (!(grpchanh & DSLIM_GRP) && dslim_chs[first].grph)
 		first = dslim_chs[first].grph & ~DSLIM_GRP;
 	g = &dslim_grps[first];
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+	if (!sb || !g->nchans || dslim_chs[first].owner != sb ||
+	    dslim_chs[first].grph != (DSLIM_GRP | first)) {
+		mutex_unlock(&dslim_ch_lock);
+		return -EINVAL;
+	}
+#endif
 
 	switch (chctrl) {
 	case SLIM_CH_ACTIVATE:
 		ret = dslim_activate(sb, g);
 		break;
 	case SLIM_CH_SUSPEND:
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+		rslim_stream_stop(g->stream);
+		g->stream = NULL;
+		break;
+	case SLIM_CH_REMOVE:
+		dslim_release_group(g);
+		break;
+#else
 	case SLIM_CH_REMOVE:
 		rslim_stream_stop(g->stream);
 		g->stream = NULL;
@@ -890,6 +1022,7 @@ int slim_control_ch(struct slim_device *sb, u16 grpchanh,
 				dslim_chs[g->chans[i]].defined = false;
 		}
 		break;
+#endif
 	default:
 		ret = -EINVAL;
 	}

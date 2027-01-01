@@ -356,6 +356,11 @@ struct wcd9xxx {
 	/* Slimbus or I2S port */
 	u32 num_rx_port;
 	u32 num_tx_port;
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+	/* Capacity is independent of successfully claimed channels. */
+	unsigned long slim_rx_claims;
+	unsigned long slim_tx_claims;
+#endif
 	struct wcd9xxx_ch *rx_chs;
 	struct wcd9xxx_ch *tx_chs;
 	u32 mclk_rate;

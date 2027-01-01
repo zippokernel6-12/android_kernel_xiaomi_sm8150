@@ -1530,12 +1530,21 @@ static int wcd9xxx_slim_remove(struct slim_device *pdev)
 	debugfs_remove_recursive(debugfs_wcd9xxx_dent);
 #endif
 	wcd9xxx = slim_get_devicedata(pdev);
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+	/* Remove the component and its claims while the IFD and supplies
+	 * are still available. device_exit owns IFD removal.
+	 */
+	wcd9xxx_device_exit(wcd9xxx);
+#else
 	wcd9xxx_deinit_slimslave(wcd9xxx);
 	slim_remove_device(wcd9xxx->slim_slave);
+#endif
 	msm_cdc_release_supplies(wcd9xxx->dev, wcd9xxx->supplies,
 				 pdata->regulator,
 				 pdata->num_supplies);
+#ifndef CONFIG_ZIPPO_AUDIO_TAVIL
 	wcd9xxx_device_exit(wcd9xxx);
+#endif
 	slim_set_clientdata(pdev, NULL);
 	return 0;
 }

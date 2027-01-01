@@ -1500,3 +1500,63 @@ registration, initcall and direct physical-resource dependencies.
 Actual ARM64 compilation/linking is CI-only. No DTS, Android,
 vendor blob, hardware activation, hardware tests, flash or boot
 image changes.
+
+### Transactional Zippo Tavil SLIMbus channel claims
+
+The fixed SLIM0 backend operations at
+5436e7cbd7ca9f678216b0b160c5e9dc17f73e51 passed Image #45
+(53053984479), Kbuild #39 (53053984366) and DTB #59 (53053984491).
+The legacy wcd9xxx_init_slimslave reduced the array capacities,
+freed component-owned storage on partial failure (TX is an interior
+pointer), leaked claims, and could return success. Tavil also
+ignored failures and appended the MAD list entry without checking
+the claim result. Keep the Zippo RX/TX capacities separate from
+the claim bitmaps. Require the complete map, valid pointers,
+unique byte-sized channel numbers across RX and TX and no prior
+claims. Record only successful port/query pairs; unwind in reverse
+order, preserve the original error and leave the arrays owned by
+the component. Retain any failed rollback claim bits for teardown.
+Initialize list heads at component probe; serialize map creation
+with codec_mutex and only append the reserved TX13 MAD entry after
+success. No new channel assignments are introduced.
+
+In the Zippo-only SLIM compatibility profile, each claimed channel
+now has a downstream device owner. Reject duplicate claims,
+foreign releases, unclaimed/foreign/duplicate group members, and
+redefining a live group. Connect and disconnect only owned channels
+(the connect port must have the PGD logical address). Removing a
+group clears its connections, definition and group metadata but
+preserves the individual claims. Deallocating a grouped channel
+returns EBUSY; component teardown removes its group then releases
+the claim. Release stray groups/claims before the downstream device
+is destroyed or unbound or when its driver probe fails, outside
+dslim_lock. Fix the Zippo RX/TX schedule error exits so a failed
+definition cannot remove an unrelated old group and failed register
+writes after definition release the newly defined group.
+
+Release the codec claims before its devm channel storage is freed.
+For Zippo, remove the component before destroying its private
+mutexes, and remove child devices before releasing the PGD supplies
+or IFD; wcd9xxx_device_exit owns IFD removal. The old Raphael code
+paths and driver selection are retained. The channel table remains
+global and conservatively rejects collisions across devices; only
+the single identified Zippo Tavil PGD is supported. This does not
+prove bus-stream shutdown: rslim_stream_stop still ignores upstream
+disable/unprepare failures, and synchronization with active DAPM,
+remote device removal, SSR work and IRQ lifetimes must be reviewed.
+Never enable the card, APR, SLIMbus, regulators or codec based on
+this software-only change.
+
+The new host regression test scripts/zippo/test_slim_claims.py
+compiles the actual claim/group routines with mocked APIs. All 48
+injected port/query failure points over the full 8 RX/16 TX map
+passed with unchanged capacity, pointer ownership, list state and
+no leaked claims. It also checks duplicate/out-of-range/wrong-size
+maps, an already-owned channel, repeated initialization, foreign
+claims/group/connect/disconnect/release, group removal, teardown
+and retry. The stream activation/stop are mocked; this is not
+hardware testing. Kbuild and Image CI execute the host regression
+and compile/link their usual ARM64 targets. YAML and Bash parse
+checks passed. DTB, Android forks (a9d0a04/55dd233), vendor blobs,
+physical topology, firmware, hardware activation and boot/flash
+images are unchanged.

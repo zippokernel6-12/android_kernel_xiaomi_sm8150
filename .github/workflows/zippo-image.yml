@@ -8,6 +8,7 @@ on:
       - 'Kbuild'
       - 'sound/soc/qcom/Kconfig'
       - 'techpack/audio/**'
+      - 'scripts/zippo/test_slim_claims.py'
       - 'Documentation/devicetree/bindings/slimbus/qcom,slim-ngd.yaml'
       - 'Documentation/devicetree/bindings/sound/qcom,wcd934x.yaml'
       - 'arch/arm64/boot/dts/**'
@@ -33,6 +34,8 @@ jobs:
         run: python3 scripts/zippo/test_boot_header.py
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install -y clang llvm lld flex bison libssl-dev libelf-dev bc dwarves cpio rsync device-tree-compiler
+      - name: Test Zippo SLIMbus ownership and rollback
+        run: python3 scripts/zippo/test_slim_claims.py
       - name: Record toolchain and configure
         run: |
           clang --version

@@ -2,6 +2,7 @@
 /* Copyright (c) 2012-2018, 2020 The Linux Foundation. All rights reserved.
  */
 #include <linux/slab.h>
+#include <linux/bitmap.h>
 #include <linux/mutex.h>
 #include <audio/linux/mfd/wcd9xxx/wcd9xxx_registers.h>
 #include <asoc/wcd9xxx-slimslave.h>
@@ -14,12 +15,14 @@ struct wcd9xxx_slim_sch {
 
 static struct wcd9xxx_slim_sch sh_ch;
 
+#ifndef CONFIG_ZIPPO_AUDIO_TAVIL
 static int wcd9xxx_alloc_slim_sh_ch(struct wcd9xxx *wcd9xxx,
 				    u8 wcd9xxx_pgd_la, u32 cnt,
 				    struct wcd9xxx_ch *channels, u32 path);
 
 static int wcd9xxx_dealloc_slim_sh_ch(struct slim_device *slim,
 				      u32 cnt, struct wcd9xxx_ch *channels);
+#endif
 
 static int wcd9xxx_configure_ports(struct wcd9xxx *wcd9xxx)
 {
@@ -39,6 +42,122 @@ static int wcd9xxx_configure_ports(struct wcd9xxx *wcd9xxx)
 	return 0;
 }
 
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+/* Both arrays belong to the component; TX is an interior pointer. */
+static int zippo_release_slim_channels(struct slim_device *slim,
+				      struct wcd9xxx_ch *channels,
+				      unsigned long *claims, u32 count,
+				      bool teardown)
+{
+	int ret = 0, err;
+
+	while (count--) {
+		if (!test_bit(count, claims))
+			continue;
+
+		err = slim_dealloc_ch(slim, channels[count].ch_h);
+		if (err == -EBUSY && teardown) {
+			err = slim_control_ch(slim, channels[count].ch_h,
+					      SLIM_CH_REMOVE, true);
+			if (!err)
+				err = slim_dealloc_ch(slim, channels[count].ch_h);
+		}
+		if (err) {
+			if (!ret)
+				ret = err;
+			continue;
+		}
+
+		clear_bit(count, claims);
+		channels[count].ch_num = 0;
+		channels[count].ch_h = 0;
+		channels[count].sph = 0;
+		if (teardown)
+			list_del_init(&channels[count].list);
+	}
+
+	return ret;
+}
+
+static int zippo_claim_slim_channels(struct wcd9xxx *core, u8 la,
+				    struct wcd9xxx_ch *channels,
+				    unsigned long *claims,
+				    const unsigned int *slots, u32 count,
+				    enum slim_port_flow flow)
+{
+	u32 i, sph;
+	u16 ch_h;
+	int ret;
+
+	for (i = 0; i < count; i++) {
+		ret = slim_get_slaveport(la, channels[i].port, &sph, flow);
+		if (ret)
+			return ret;
+		ret = slim_query_ch(core->slim, slots[i], &ch_h);
+		if (ret)
+			return ret;
+
+		channels[i].sph = sph;
+		channels[i].ch_num = slots[i];
+		channels[i].ch_h = ch_h;
+		set_bit(i, claims);
+	}
+	return 0;
+}
+
+static int zippo_init_slimslave(struct wcd9xxx *core, u8 la,
+				unsigned int tx_num,
+				const unsigned int *tx_slot,
+				unsigned int rx_num,
+				const unsigned int *rx_slot)
+{
+	DECLARE_BITMAP(slots, 256);
+	unsigned int i;
+	int ret, err;
+
+	if (!core || !core->slim || !core->codec_type ||
+	    !core->rx_chs || !core->tx_chs || !rx_slot || !tx_slot ||
+	    !rx_num || !tx_num ||
+	    rx_num != core->num_rx_port || tx_num != core->num_tx_port ||
+	    rx_num > SLIM_MAX_RX_PORTS || tx_num > SLIM_MAX_TX_PORTS)
+		return -EINVAL;
+	if (core->slim_rx_claims || core->slim_tx_claims)
+		return -EBUSY;
+
+	bitmap_zero(slots, 256);
+	for (i = 0; i < rx_num; i++)
+		if (rx_slot[i] > U8_MAX || test_and_set_bit(rx_slot[i], slots))
+			return -EINVAL;
+	for (i = 0; i < tx_num; i++)
+		if (tx_slot[i] > U8_MAX || test_and_set_bit(tx_slot[i], slots))
+			return -EINVAL;
+
+	ret = wcd9xxx_configure_ports(core);
+	if (ret)
+		return ret;
+
+	ret = zippo_claim_slim_channels(core, la, core->rx_chs,
+					&core->slim_rx_claims,
+					rx_slot, rx_num, SLIM_SINK);
+	if (!ret)
+		ret = zippo_claim_slim_channels(core, la, core->tx_chs,
+						&core->slim_tx_claims,
+						tx_slot, tx_num, SLIM_SRC);
+	if (!ret)
+		return 0;
+
+	err = zippo_release_slim_channels(core->slim, core->tx_chs,
+					&core->slim_tx_claims, tx_num, false);
+	if (err)
+		pr_err("%s: TX rollback failed: %d\n", __func__, err);
+	err = zippo_release_slim_channels(core->slim, core->rx_chs,
+					&core->slim_rx_claims, rx_num, false);
+	if (err)
+		pr_err("%s: RX rollback failed: %d\n", __func__, err);
+	return ret;
+}
+#endif
+
 /**
  * wcd9xxx_init_slimslave
  *
@@ -55,6 +174,10 @@ int wcd9xxx_init_slimslave(struct wcd9xxx *wcd9xxx, u8 wcd9xxx_pgd_la,
 			   unsigned int tx_num, const unsigned int *tx_slot,
 			   unsigned int rx_num, const unsigned int *rx_slot)
 {
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+	return zippo_init_slimslave(wcd9xxx, wcd9xxx_pgd_la,
+				    tx_num, tx_slot, rx_num, rx_slot);
+#else
 	int ret = 0;
 	int i;
 
@@ -119,11 +242,26 @@ int wcd9xxx_init_slimslave(struct wcd9xxx *wcd9xxx, u8 wcd9xxx_pgd_la,
 	return 0;
 err:
 	return ret;
+#endif
 }
 EXPORT_SYMBOL(wcd9xxx_init_slimslave);
 
 int wcd9xxx_deinit_slimslave(struct wcd9xxx *wcd9xxx)
 {
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+	int tx, rx;
+
+	if (!wcd9xxx || !wcd9xxx->slim)
+		return -EINVAL;
+
+	tx = zippo_release_slim_channels(wcd9xxx->slim, wcd9xxx->tx_chs,
+					&wcd9xxx->slim_tx_claims,
+					wcd9xxx->num_tx_port, true);
+	rx = zippo_release_slim_channels(wcd9xxx->slim, wcd9xxx->rx_chs,
+					&wcd9xxx->slim_rx_claims,
+					wcd9xxx->num_rx_port, true);
+	return tx ? tx : rx;
+#else
 	if (wcd9xxx->num_rx_port) {
 		wcd9xxx_dealloc_slim_sh_ch(wcd9xxx->slim,
 					wcd9xxx->num_rx_port,
@@ -137,9 +275,10 @@ int wcd9xxx_deinit_slimslave(struct wcd9xxx *wcd9xxx)
 		wcd9xxx->num_tx_port = 0;
 	}
 	return 0;
+#endif
 }
 
-
+#ifndef CONFIG_ZIPPO_AUDIO_TAVIL
 static int wcd9xxx_alloc_slim_sh_ch(struct wcd9xxx *wcd9xxx,
 				    u8 wcd9xxx_pgd_la, u32 cnt,
 				    struct wcd9xxx_ch *channels, u32 path)
@@ -196,6 +335,8 @@ static int wcd9xxx_dealloc_slim_sh_ch(struct slim_device *slim,
 	return ret;
 }
 
+#endif
+
 /* Enable slimbus slave device for RX path */
 int wcd9xxx_cfg_slim_sch_rx(struct wcd9xxx *wcd9xxx,
 			    struct list_head *wcd9xxx_ch_list,
@@ -224,7 +365,11 @@ int wcd9xxx_cfg_slim_sch_rx(struct wcd9xxx *wcd9xxx,
 			pr_err("%s: allocated channel number %u is out of max rangae %d\n",
 			       __func__, ch_cnt,
 			       size);
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+			ret = -EINVAL;
+#else
 			ret = EINVAL;
+#endif
 			goto err;
 		}
 	}
@@ -279,7 +424,11 @@ int wcd9xxx_cfg_slim_sch_rx(struct wcd9xxx *wcd9xxx,
 				SB_PGD_RX_PORT_MULTI_CHANNEL_0(
 				sh_ch.rx_port_ch_reg_base, codec_port),
 				payload, ret);
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+			goto err_close_slim_sch;
+#else
 			goto err;
+#endif
 		}
 		/* configure the slave port for water mark and enable*/
 		ret = wcd9xxx_interface_reg_write(wcd9xxx,
@@ -289,6 +438,9 @@ int wcd9xxx_cfg_slim_sch_rx(struct wcd9xxx *wcd9xxx,
 		if (ret < 0) {
 			pr_err("%s:watermark set failure for port[%d] ret[%d]",
 				__func__, codec_port, ret);
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+			goto err_close_slim_sch;
+#endif
 		}
 
 		ret = slim_connect_sink(wcd9xxx->slim, &rx->sph, 1, rx->ch_h);
@@ -358,7 +510,11 @@ int wcd9xxx_cfg_slim_sch_tx(struct wcd9xxx *wcd9xxx,
 	if (ret < 0) {
 		pr_err("%s: slim_define_ch failed ret[%d]\n",
 		       __func__, ret);
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+		return ret;
+#else
 		goto err;
+#endif
 	}
 
 	pr_debug("%s: ch_cnt[%d] rate[%d] bitwidth[%u]\n", __func__, ch_cnt,
@@ -397,6 +553,9 @@ int wcd9xxx_cfg_slim_sch_tx(struct wcd9xxx *wcd9xxx,
 		if (ret < 0) {
 			pr_err("%s:watermark set failure for port[%d] ret[%d]",
 				__func__, codec_port, ret);
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+			goto err;
+#endif
 		}
 
 		ret = slim_connect_src(wcd9xxx->slim, tx->sph, tx->ch_h);

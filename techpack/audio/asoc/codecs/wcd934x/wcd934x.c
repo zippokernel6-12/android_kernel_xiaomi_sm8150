@@ -8675,6 +8675,9 @@ static int tavil_set_channel_map(struct snd_soc_dai *dai,
 	struct tavil_priv *tavil;
 	struct wcd9xxx *core;
 	struct wcd9xxx_codec_dai_data *dai_data = NULL;
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+	int ret;
+#endif
 
 	tavil = snd_soc_component_get_drvdata(dai->component);
 	core = dev_get_drvdata(dai->component->dev->parent);
@@ -8687,15 +8690,39 @@ static int tavil_set_channel_map(struct snd_soc_dai *dai,
 	dev_dbg(tavil->dev, "%s(): dai_name = %s DAI-ID %x tx_ch %d rx_ch %d\n",
 		 __func__, dai->name, dai->id, tx_num, rx_num);
 
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+	if (!core || !core->slim || !core->tx_chs || !core->rx_chs ||
+	    core->num_tx_port != WCD934X_TX_MAX ||
+	    core->num_rx_port != WCD934X_RX_MAX ||
+	    tx_num != WCD934X_TX_MAX || rx_num != WCD934X_RX_MAX)
+		return -EINVAL;
+
+	mutex_lock(&tavil->codec_mutex);
+	if (!list_empty(&core->tx_chs[WCD934X_TX13].list)) {
+		ret = -EBUSY;
+		goto unlock_map;
+	}
+
+	ret = wcd9xxx_init_slimslave(core, core->slim->laddr,
+				    tx_num, tx_slot, rx_num, rx_slot);
+	if (ret)
+		goto unlock_map;
+#else
 	wcd9xxx_init_slimslave(core, core->slim->laddr,
 				tx_num, tx_slot, rx_num, rx_slot);
+#endif
 	/* Reserve TX13 for MAD data channel */
 	dai_data = &tavil->dai[AIF4_MAD_TX];
 	if (dai_data)
 		list_add_tail(&core->tx_chs[WCD934X_TX13].list,
 			      &dai_data->wcd9xxx_ch_list);
-
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+unlock_map:
+	mutex_unlock(&tavil->codec_mutex);
+	return ret;
+#else
 	return 0;
+#endif
 }
 
 static int tavil_startup(struct snd_pcm_substream *substream,
@@ -10724,6 +10751,12 @@ static int tavil_soc_codec_probe(struct snd_soc_component *component)
 	control->num_tx_port = WCD934X_TX_MAX;
 	control->tx_chs = ptr + sizeof(tavil_rx_chs);
 	memcpy(control->tx_chs, tavil_tx_chs, sizeof(tavil_tx_chs));
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+	for (i = 0; i < WCD934X_RX_MAX; i++)
+		INIT_LIST_HEAD(&control->rx_chs[i].list);
+	for (i = 0; i < WCD934X_TX_MAX; i++)
+		INIT_LIST_HEAD(&control->tx_chs[i].list);
+#endif
 
 	ret = tavil_setup_irqs(tavil);
 	if (ret) {
@@ -10795,6 +10828,10 @@ err_pdata:
 	devm_kfree(component->dev, ptr);
 	control->rx_chs = NULL;
 	control->tx_chs = NULL;
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+	control->num_rx_port = 0;
+	control->num_tx_port = 0;
+#endif
 err_hwdep:
 	devm_kfree(component->dev, tavil->fw_data);
 	tavil->fw_data = NULL;
@@ -10808,10 +10845,18 @@ static void tavil_soc_codec_remove(struct snd_soc_component *component)
 	struct tavil_priv *tavil = snd_soc_component_get_drvdata(component);
 
 	control = dev_get_drvdata(component->dev->parent);
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+	if (wcd9xxx_deinit_slimslave(control))
+		dev_err(component->dev, "SLIM channel release failed\n");
+#endif
 	devm_kfree(component->dev, control->rx_chs);
 	/* slimslave deinit in wcd core looks for this value */
 	control->num_rx_port = 0;
 	control->num_tx_port = 0;
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+	control->slim_rx_claims = 0;
+	control->slim_tx_claims = 0;
+#endif
 	control->rx_chs = NULL;
 	control->tx_chs = NULL;
 	tavil_cleanup_irqs(tavil);
@@ -11640,6 +11685,10 @@ static int tavil_remove_int(struct platform_device *pdev)
 	if (tavil->micb_load)
 		regulator_put(tavil->micb_load);
 
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+	/* Component removal/DAPM may still need the codec state and locks. */
+	snd_soc_unregister_component(&pdev->dev);
+#endif
 	mutex_destroy(&tavil->micb_lock);
 	mutex_destroy(&tavil->svs_mutex);
 	mutex_destroy(&tavil->codec_mutex);
@@ -11647,7 +11696,9 @@ static int tavil_remove_int(struct platform_device *pdev)
 	mutex_destroy(&tavil->swr.write_mutex);
 	mutex_destroy(&tavil->swr.clk_mutex);
 
+#ifndef CONFIG_ZIPPO_AUDIO_TAVIL
 	snd_soc_unregister_component(&pdev->dev);
+#endif
 	clk_put(tavil->wcd_ext_clk);
 	wcd_resmgr_remove(tavil->resmgr);
 	devm_kfree(&pdev->dev, tavil);
