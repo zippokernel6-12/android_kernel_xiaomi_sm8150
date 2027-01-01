@@ -92,6 +92,21 @@ int rslim_get_laddr(void *up, u8 *laddr)
 	return 0;
 }
 
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+/* No enumeration, transfers or address assignment during validation. */
+int rslim_check_cached_laddr(void *up, u8 expected)
+{
+	struct slim_device *sdev = up;
+
+	if (!sdev || READ_ONCE(sdev->status) != SLIM_DEVICE_STATUS_UP ||
+	    !READ_ONCE(sdev->is_laddr_valid))
+		return -ENETRESET;
+	if (READ_ONCE(sdev->laddr) != expected)
+		return -ESTALE;
+	return 0;
+}
+#endif
+
 struct rslim_find {
 	const u8 *e_addr;
 	struct slim_device *found;

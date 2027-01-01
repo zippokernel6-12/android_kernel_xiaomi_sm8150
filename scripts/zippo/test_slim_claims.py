@@ -37,7 +37,9 @@ typedef uint32_t u32;
 #define pr_err(...) ((void)0)
 enum slim_port_flow { SLIM_SRC, SLIM_SINK };
 enum slim_ch_control { SLIM_CH_ACTIVATE, SLIM_CH_SUSPEND, SLIM_CH_REMOVE };
-struct slim_device { u8 laddr; };
+#define READ_ONCE(v) (v)
+#define SLIM_DEVICE_STATUS_UP 1
+struct slim_device { u8 laddr; int status; bool is_laddr_valid; void *compat_up; };
 struct slim_ch { int dummy; };
 static int stops;
 static void rslim_stream_stop(void *p) { if (p) ++stops; }
@@ -81,7 +83,8 @@ static void assert_empty(void) {
  assert(!dslim_ch_lock);
 }
 int main(void) {
- struct slim_device a={1}, b={1};
+ struct slim_device up={.laddr=1,.status=SLIM_DEVICE_STATUS_UP,.is_laddr_valid=true};
+ struct slim_device a={.laddr=1,.compat_up=&up}, b={.laddr=1};
  struct codec_type type={0};
  struct wcd9xxx_ch chans[24]={0};
  struct wcd9xxx c={&a,&type,chans,chans+8,8,16,0,0};
@@ -108,6 +111,22 @@ int main(void) {
  assert(!slim_dealloc_ch(&b,h)); assert_empty();
  assert(!wcd9xxx_init_slimslave(&c,1,16,tx,8,rx));
  assert(c.slim_rx_claims==255 && c.slim_tx_claims==65535);
+ assert(!zippo_slim_check_ready(&a));
+ up.status=0; assert(zippo_slim_check_ready(&a)==-ENETRESET);
+ up.status=SLIM_DEVICE_STATUS_UP; up.is_laddr_valid=false;
+ assert(zippo_slim_check_ready(&a)==-ENETRESET);
+ up.is_laddr_valid=true; up.laddr=2;
+ assert(zippo_slim_check_ready(&a)==-ESTALE);
+ up.laddr=1;
+ assert(zippo_slim_check_ready(&b)==-ENODEV);
+ assert(!zippo_slim_check_idle_claims(&a,128,24));
+ assert(zippo_slim_check_idle_claims(&b,128,24)==-ESTALE);
+ assert(zippo_slim_check_idle_claims(&a,128,25)==-ESTALE);
+ assert(zippo_slim_check_idle_claims(&a,255,2)==-EINVAL);
+ assert(!slim_alloc_ch(&a,&h));
+ assert(zippo_slim_check_idle_claims(&a,128,24)==-EBUSY);
+ assert(!slim_dealloc_ch(&a,h));
+ assert(!zippo_slim_check_idle_claims(&a,128,24));
  assert(wcd9xxx_init_slimslave(&c,1,16,tx,8,rx)==-EBUSY);
  assert(slim_query_ch(&a,128,&h)==-EBUSY);
  assert(slim_query_ch(&b,128,&h)==-EBUSY);
@@ -120,6 +139,7 @@ int main(void) {
  cs[1]=129;
  assert(slim_define_ch(&b,&pr,cs,2,true,&gh)==-EINVAL);
  assert(!slim_define_ch(&a,&pr,cs,2,true,&gh));
+ assert(zippo_slim_check_idle_claims(&a,128,24)==-EBUSY);
  assert(slim_define_ch(&a,&pr,cs,2,true,&gh)==-EINVAL);
  assert(slim_dealloc_ch(&a,129)==-EBUSY);
  assert(!slim_get_slaveport(1,0,&ph,SLIM_SRC));
@@ -139,7 +159,7 @@ int main(void) {
  assert(!slim_control_ch(&a,gh,SLIM_CH_ACTIVATE,true));
  dslim_release_channels(&a);
  assert(stops==2); assert_empty();
- puts("48 injected errors, validation, ownership, active group cleanup and retry passed");
+ puts("48 injected errors, validation, idle ownership, cached address, active group cleanup and retry passed");
 }
 """
 
@@ -147,8 +167,10 @@ int main(void) {
 def main():
     bridge = BRIDGE.read_text()
     codec = CODEC.read_text()
+    upstream = BRIDGE.with_name("slim_compat_up.c").read_text()
     source = (
         PRE
+        + section(upstream, "int rslim_check_cached_laddr(", "#endif")
         + section(bridge, "/* data channels */", "static unsigned int dslim_rate")
         + MID
         + section(bridge, "int slim_control_ch(", "/*\n * Manager (host-owned)")

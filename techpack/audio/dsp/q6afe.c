@@ -430,7 +430,8 @@ static void zippo_afe_set_live(bool live)
 	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
 }
 
-static int zippo_afe_begin_config(unsigned long mask, u64 *epoch)
+static int zippo_afe_begin_config(unsigned long mask, u64 *epoch,
+				   const u64 *expected)
 {
 	unsigned long flags;
 	int ret = 0;
@@ -438,7 +439,14 @@ static int zippo_afe_begin_config(unsigned long mask, u64 *epoch)
 	spin_lock_irqsave(&zippo_afe_config_lock, flags);
 	if (!zippo_afe_live || zippo_afe_resets) {
 		ret = -ENETRESET;
+	} else if (expected && *expected != zippo_afe_epoch) {
+		ret = -ESTALE;
+	} else if (expected && zippo_afe_tavil_valid) {
+		ret = -EALREADY;
 	} else {
+		/* Normal Tavil writes invalidate any queued recovery ticket. */
+		if (!expected && (mask & ZIPPO_AFE_TAVIL_MASK))
+			zippo_afe_epoch++;
 		afe_configured_cmd &= ~mask;
 		if (mask & ZIPPO_AFE_TAVIL_MASK)
 			zippo_afe_tavil_valid = false;
@@ -4509,7 +4517,7 @@ int afe_set_config(enum afe_config_type config_type, void *config_data, int arg)
 		return -EINVAL;
 	mask = BIT(config_type);
 	mutex_lock(&zippo_afe_submit_lock);
-	ret = zippo_afe_begin_config(mask, &epoch);
+	ret = zippo_afe_begin_config(mask, &epoch, NULL);
 	if (!ret) {
 		ret = afe_send_config(config_type, config_data, arg);
 		ret = zippo_afe_finish_config(mask, epoch, false, ret);
@@ -4530,7 +4538,8 @@ EXPORT_SYMBOL(afe_set_config);
  * An unsuccessful attempt never publishes a partially valid batch.
  * Firmware may have received some commands: a retry resends all four.
  */
-int zippo_afe_apply_tavil_config(const struct zippo_afe_tavil_config *cfg)
+static int zippo_afe_apply_tavil_batch(const struct zippo_afe_tavil_config *cfg,
+				       const u64 *expected)
 {
 	static const enum afe_config_type order[] = {
 		AFE_CDC_REGISTERS_CONFIG,
@@ -4553,7 +4562,7 @@ int zippo_afe_apply_tavil_config(const struct zippo_afe_tavil_config *cfg)
 	data[3] = cfg->aanc;
 
 	mutex_lock(&zippo_afe_submit_lock);
-	ret = zippo_afe_begin_config(ZIPPO_AFE_TAVIL_MASK, &epoch);
+	ret = zippo_afe_begin_config(ZIPPO_AFE_TAVIL_MASK, &epoch, expected);
 	if (ret)
 		goto unlock;
 
@@ -4576,6 +4585,52 @@ finish:
 unlock:
 	mutex_unlock(&zippo_afe_submit_lock);
 	return ret;
+}
+
+int zippo_afe_apply_tavil_config(const struct zippo_afe_tavil_config *cfg)
+{
+	return zippo_afe_apply_tavil_batch(cfg, NULL);
+}
+
+/*
+ * Capture after the APR reset callbacks have finished. The ticket is
+ * a snapshot, not an assertion that CORE or the codec is ready.
+ */
+int zippo_afe_capture_recovery_epoch(u64 *epoch)
+{
+	unsigned long flags;
+	int ret = 0;
+
+	if (!epoch)
+		return -EINVAL;
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	if (!zippo_afe_live || zippo_afe_resets)
+		ret = -ENETRESET;
+	else if (zippo_afe_tavil_valid)
+		ret = -EALREADY;
+	else
+		*epoch = zippo_afe_epoch;
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+	return ret;
+}
+
+int zippo_afe_reapply_tavil_config(const struct zippo_afe_tavil_config *cfg,
+				   u64 epoch)
+{
+	return zippo_afe_apply_tavil_batch(cfg, &epoch);
+}
+
+bool zippo_afe_tavil_configured_in_epoch(u64 epoch)
+{
+	unsigned long flags;
+	bool valid;
+
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	valid = zippo_afe_live && !zippo_afe_resets &&
+		epoch == zippo_afe_epoch && zippo_afe_tavil_valid &&
+		(afe_configured_cmd & ZIPPO_AFE_TAVIL_MASK) == ZIPPO_AFE_TAVIL_MASK;
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+	return valid;
 }
 
 bool zippo_afe_tavil_is_configured(void)

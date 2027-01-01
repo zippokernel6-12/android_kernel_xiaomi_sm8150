@@ -23,6 +23,9 @@ int rslim_write(void *up, u16 offset, u8 len, const u8 *buf);
 int rslim_user_write(void *up, u8 mt, u8 mc, u16 offset, u8 len,
 		     const u8 *buf);
 int rslim_get_laddr(void *up, u8 *laddr);
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+int rslim_check_cached_laddr(void *up, u8 expected);
+#endif
 void *rslim_find_dev(void *up_ctrl, const u8 *e_addr);
 struct device *rslim_dev(void *up);
 void *rslim_stream_start(void *up, unsigned int rate, unsigned int bps,

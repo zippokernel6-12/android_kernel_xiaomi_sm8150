@@ -34,8 +34,12 @@ PRE = r"""#include <assert.h>
 #define SND_SOC_DAPM_POST_PMD 2
 #define SND_SOC_NOPM -1
 typedef uint32_t u32;
+typedef uint64_t u64;
+#define READ_ONCE(v) (v)
+#define WRITE_ONCE(v, x) ((v) = (x))
 static bool test_bit(unsigned n, unsigned long *p) { return (*p & BIT(n)) != 0; }
 #define WCD934X_RX_MAX 8
+#define WCD934X_RX_PORT_START_NUMBER 16
 #define WCD934X_TX_MAX 16
 #define WCD934X_TX13 13
 #define AIF1_PB 1
@@ -97,8 +101,10 @@ struct snd_soc_component {
     const struct snd_soc_component_driver *driver;
     void *drvdata;
     const char *name_prefix;
+    unsigned active;
     struct snd_soc_dapm_context dapm;
 };
+#define snd_soc_component_active(c) ((c)->active)
 #define snd_soc_component_get_dapm(c) (&(c)->dapm)
 struct snd_soc_dai_driver { const char *name; };
 struct snd_soc_dai {
@@ -117,9 +123,10 @@ struct snd_soc_pcm_runtime {
 #define snd_soc_component_get_drvdata(c) ((c)->drvdata)
 #define dev_get_drvdata(d) ((d)->drvdata)
 struct slim_device { u8 e_addr[6], laddr; };
-struct wcd9xxx_ch { struct list_head list; };
+struct wcd9xxx_ch { struct list_head list; unsigned port, ch_num, ch_h; u32 sph; };
 struct wcd9xxx {
-    struct slim_device *slim;
+    struct slim_device *slim, *slim_slave;
+    bool dev_up;
     struct wcd9xxx_ch *tx_chs, *rx_chs;
     unsigned num_tx_port, num_rx_port;
     unsigned long slim_rx_claims, slim_tx_claims;
@@ -148,7 +155,8 @@ struct tavil_priv {
     struct snd_soc_component *component;
     int codec_mutex, zippo_rx_lock, intf_type;
     struct snd_soc_pcm_runtime *zippo_rx_owner;
-    bool zippo_rx_ready, zippo_rx_afe_owned;
+    bool zippo_rx_ready, zippo_rx_afe_owned, zippo_bus_lost;
+    u8 zippo_rx_pgd_la, zippo_rx_ifd_la;
     bool zippo_dapm_attempted, zippo_dapm_ready;
     unsigned long zippo_mclk_votes[2], status_mask;
     struct mock_resmgr *resmgr;
@@ -159,7 +167,9 @@ struct tavil_priv {
 static struct tavil_priv tavil;
 static struct slim_device slim = { {0, 1, 0x50, 2, 0x17, 2}, 7 };
 static struct wcd9xxx_ch tx_chs[16], rx_chs[8];
-static struct wcd9xxx core = { &slim, tx_chs, rx_chs, 16, 8, 0, 0, 9600000 };
+static struct slim_device ifd = { {0, 0, 0x50, 2, 0x17, 2}, 8 };
+static struct wcd9xxx core = { .slim=&slim, .slim_slave=&ifd, .dev_up=true,
+    .tx_chs=tx_chs, .rx_chs=rx_chs, .num_tx_port=16, .num_rx_port=8, .mclk_rate=9600000 };
 static struct device_node node = {
     true, true, 9600000, 18, 1, {
         "AIF4 VI", "MCLK", "RX_BIAS", "MCLK", "MADINPUT", "MCLK",
@@ -190,6 +200,21 @@ static int claim_calls, release_calls, apply_calls, clear_calls;
 static int claim_err, release_err, apply_err, missing_payload = -1;
 static bool leave_claims, invalidate, configured;
 static int registers, page, aanc;
+static int ready_err, idle_err;
+static u64 recovery_epoch = 10;
+enum slim_flow { SLIM_SRC, SLIM_SINK };
+static int slim_get_slaveport(u8 la, unsigned port, u32 *sph, enum slim_flow flow) {
+    *sph = ((u32)la << 16) | ((u32)flow << 8) | port;
+    return 0;
+}
+static int zippo_slim_check_ready(struct slim_device *sb) {
+    assert(tavil.zippo_rx_lock && tavil.codec_mutex && (sb == &slim || sb == &ifd));
+    return ready_err;
+}
+static int zippo_slim_check_idle_claims(struct slim_device *sb, unsigned first, unsigned count) {
+    assert(tavil.zippo_rx_lock && tavil.codec_mutex && sb == &slim && first == 128 && count == 24);
+    return idle_err;
+}
 
 static int wcd9xxx_init_slimslave(struct wcd9xxx *c, u8 la,
     unsigned tn, const unsigned *tx, unsigned rn, const unsigned *rx)
@@ -205,6 +230,14 @@ static int wcd9xxx_init_slimslave(struct wcd9xxx *c, u8 la,
         return claim_err;
     }
     c->slim_rx_claims = 0xff; c->slim_tx_claims = 0xffff;
+    for (unsigned i=0; i<tn; i++) {
+        c->tx_chs[i].port=i; c->tx_chs[i].ch_num=c->tx_chs[i].ch_h=tx[i];
+        slim_get_slaveport(la,i,&c->tx_chs[i].sph,SLIM_SRC);
+    }
+    for (unsigned i=0; i<rn; i++) {
+        c->rx_chs[i].port=16+i; c->rx_chs[i].ch_num=c->rx_chs[i].ch_h=rx[i];
+        slim_get_slaveport(la,16+i,&c->rx_chs[i].sph,SLIM_SINK);
+    }
     return 0;
 }
 static int wcd9xxx_deinit_slimslave(struct wcd9xxx *c)
@@ -244,10 +277,20 @@ static int zippo_afe_apply_tavil_config(const struct zippo_afe_tavil_config *cfg
     configured = !apply_err && !invalidate;
     return apply_err;
 }
+static int zippo_afe_reapply_tavil_config(const struct zippo_afe_tavil_config *cfg, u64 epoch) {
+    if (epoch != recovery_epoch) return -ESTALE;
+    if (configured) return -EALREADY;
+    int ret = zippo_afe_apply_tavil_config(cfg);
+    if (invalidate) recovery_epoch++;
+    return ret;
+}
+static bool zippo_afe_tavil_configured_in_epoch(u64 epoch) {
+    return configured && epoch == recovery_epoch;
+}
 static bool zippo_afe_tavil_is_configured(void) { return configured; }
 static void zippo_afe_clear_tavil_config(void) {
-    assert(!tavil.codec_mutex && tavil.zippo_rx_lock);
-    clear_calls++; configured = false;
+    assert(!tavil.codec_mutex && (tavil.zippo_rx_lock || tavil.zippo_bus_lost));
+    clear_calls++; configured = false; recovery_epoch++;
 }
 
 /* Mocks assert lock order, stage order and balanced shared references. */
@@ -490,6 +533,59 @@ static void graph_and_clocks(void) {
     reset_graph();
     puts("Tavil DAPM translated routes and staged MCLK ownership: PASS");
 }
+static void recovery_tests(void) {
+    reset_graph();
+    assert(zippo_tavil_rx_init(&rtd)==0);
+    assert(zippo_tavil_prepare_dapm(&rtd)==0);
+    configured=false; recovery_epoch++;
+    u64 ticket=recovery_epoch;
+    int sent=apply_calls, claims=claim_calls;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-EINVAL);
+    card.instantiated=true;
+    assert(zippo_tavil_recover_afe(&other,ticket)==-ENODEV);
+    comp.active=1;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-EBUSY);
+    comp.active=0; tavil.zippo_mclk_votes[0]=1;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-EBUSY);
+    tavil.zippo_mclk_votes[0]=0;
+    tx_chs[5].ch_h++;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-ESTALE);
+    tx_chs[5].ch_h--; ifd.laddr++;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-ESTALE);
+    ifd.laddr--; core.slim_rx_claims=0xfe;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-ESTALE);
+    core.slim_rx_claims=0xff; ready_err=-ENETRESET;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-ENETRESET);
+    ready_err=0; idle_err=-EBUSY;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-EBUSY);
+    idle_err=0; core.dev_up=false;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-ENETRESET);
+    core.dev_up=true;
+    assert(zippo_tavil_recover_afe(&rtd,ticket-1)==-ESTALE);
+    assert(apply_calls==sent && claim_calls==claims);
+    apply_err=-EAGAIN;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-EAGAIN);
+    assert(!configured && claim_calls==claims);
+    apply_err=0;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==0);
+    assert(configured && claim_calls==claims);
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-EALREADY);
+    configured=false; ticket=++recovery_epoch; invalidate=true;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-ENETRESET);
+    invalidate=false;
+    assert(zippo_tavil_recover_afe(&rtd,ticket)==-ESTALE);
+    assert(zippo_tavil_recover_afe(&rtd,recovery_epoch)==0);
+    zippo_tavil_bus_down(&tavil);
+    assert(tavil.zippo_bus_lost && !configured);
+    assert(zippo_tavil_recover_afe(&rtd,recovery_epoch)==-ENETRESET);
+    struct snd_soc_dapm_widget *w=find_widget("MCLK");
+    assert(w->event(w,NULL,SND_SOC_DAPM_PRE_PMU)==-EAGAIN);
+    assert(claim_calls==claims && !power_users);
+    zippo_tavil_rx_exit(&rtd); empty();
+    card.instantiated=false; reset_graph();
+    assert(zippo_tavil_rx_init(&rtd)==-ENETRESET);
+    puts("Tavil quiescent APR-only recovery and physical reset fence: PASS");
+}
 int main(void)
 {
     tavil.dev = &dev; tavil.wcd9xxx = &core; tavil.component = &comp;
@@ -600,6 +696,7 @@ int main(void)
     empty();
     puts("Tavil RX callback ownership, payload, rollback and retry: PASS");
     graph_and_clocks();
+    recovery_tests();
     return 0;
 }
 """
@@ -609,6 +706,7 @@ def main():
     s = SLIM.read_text()
     source = "\n".join((
         PRE,
+        section(c, "static void zippo_tavil_bus_down(", "#endif"),
         section(c, "enum zippo_tavil_supply {", "#endif"),
         section(s, "int zippo_tavil_slim0_direction(", "int zippo_tavil_slim0_fixup("),
         section(c, "static int zippo_tavil_claim_map_locked(", "#endif"),

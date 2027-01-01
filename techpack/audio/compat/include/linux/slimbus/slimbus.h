@@ -1031,6 +1031,12 @@ extern int slim_alloc_ch(struct slim_device *sb, u16 *chanh);
  * -EXFULL is returned if all channels are in use
  */
 extern int slim_query_ch(struct slim_device *sb, u8 chan, u16 *chanh);
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+/* Read-only checks; caller must preserve device lifetime and idle state. */
+int zippo_slim_check_ready(struct slim_device *sb);
+int zippo_slim_check_idle_claims(struct slim_device *sb,
+				 unsigned int first, unsigned int count);
+#endif
 /*
  * slim_dealloc_ch: Deallocate channel allocated using the API above
  * -EISCONN is returned if the channel is tried to be deallocated without

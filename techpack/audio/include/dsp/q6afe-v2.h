@@ -597,6 +597,11 @@ struct zippo_afe_tavil_config {
 	struct afe_param_id_cdc_aanc_version *aanc;
 };
 int zippo_afe_apply_tavil_config(const struct zippo_afe_tavil_config *cfg);
+/* Recovery must use a ticket captured after this reset's callbacks end. */
+int zippo_afe_capture_recovery_epoch(u64 *epoch);
+int zippo_afe_reapply_tavil_config(const struct zippo_afe_tavil_config *cfg,
+				   u64 epoch);
+bool zippo_afe_tavil_configured_in_epoch(u64 epoch);
 bool zippo_afe_tavil_is_configured(void);
 void zippo_afe_clear_tavil_config(void);
 #endif

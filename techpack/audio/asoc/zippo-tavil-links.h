@@ -15,11 +15,13 @@ struct zippo_tavil_link_ops {
 	void (*rx_exit)(struct snd_soc_pcm_runtime *rtd);
 };
 
-/* Initial RX map/AFE and bind-time DAPM; no SSR or card binding. */
+/* Initial RX map/AFE, bind-time DAPM and explicit APR-only recovery. */
 int zippo_tavil_rx_init(struct snd_soc_pcm_runtime *rtd);
 void zippo_tavil_rx_exit(struct snd_soc_pcm_runtime *rtd);
 /* Call after RX init; abort the full bind on failure, no partial retry. */
 int zippo_tavil_prepare_dapm(struct snd_soc_pcm_runtime *rtd);
+/* APR-only replay with an AFE recovery epoch; caller owns quiesce/lifetime. */
+int zippo_tavil_recover_afe(struct snd_soc_pcm_runtime *rtd, u64 epoch);
 int zippo_tavil_slim0_direction(struct snd_soc_pcm_runtime *rtd);
 
 int zippo_tavil_slim0_fixup(struct snd_soc_pcm_runtime *rtd,

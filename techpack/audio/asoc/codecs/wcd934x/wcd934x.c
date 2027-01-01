@@ -620,6 +620,10 @@ struct tavil_priv {
 	struct snd_soc_pcm_runtime *zippo_rx_owner;
 	bool zippo_rx_ready;
 	bool zippo_rx_afe_owned;
+	/* A physical codec reset needs a fresh bind, not only AFE replay. */
+	bool zippo_bus_lost;
+	u8 zippo_rx_pgd_la;
+	u8 zippo_rx_ifd_la;
 	bool zippo_dapm_attempted;
 	bool zippo_dapm_ready;
 	unsigned long zippo_mclk_votes[ZIPPO_MCLK_COUNT];
@@ -8750,6 +8754,10 @@ static int tavil_set_channel_map(struct snd_soc_dai *dai,
 #ifdef CONFIG_ZIPPO_AUDIO_TAVIL
 #ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
 	mutex_lock(&tavil->zippo_rx_lock);
+	if (READ_ONCE(tavil->zippo_bus_lost)) {
+		ret = -ENETRESET;
+		goto unlock_rx;
+	}
 	if (!tavil->zippo_rx_ready || tavil->zippo_rx_owner ||
 	    tavil->zippo_dapm_attempted ||
 	    tavil->zippo_mclk_votes[ZIPPO_MCLK_RX] ||
@@ -10523,6 +10531,20 @@ static void tavil_mclk2_reg_defaults(struct tavil_priv *tavil)
 	}
 }
 
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+/*
+ * Called from the existing codec-down path, which holds reset_lock.
+ * Do not wait on zippo_rx_lock: a submitting APR command may be waiting
+ * for the reset. A full codec reset is not an APR-only recovery.
+ */
+static void zippo_tavil_bus_down(struct tavil_priv *tavil)
+{
+	WRITE_ONCE(tavil->zippo_bus_lost, true);
+	if (READ_ONCE(tavil->zippo_rx_afe_owned))
+		zippo_afe_clear_tavil_config();
+}
+#endif
+
 static int tavil_device_down(struct wcd9xxx *wcd9xxx)
 {
 	struct snd_soc_component *component;
@@ -10539,6 +10561,9 @@ static int tavil_device_down(struct wcd9xxx *wcd9xxx)
 	}
 
 	priv = snd_soc_component_get_drvdata(component);
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	zippo_tavil_bus_down(priv);
+#endif
 	for (count = 0; count < NUM_CODEC_DAIS; count++)
 		priv->dai[count].bus_down_in_recovery = true;
 	snd_event_notify(priv->dev->parent, SND_EVENT_DOWN);
@@ -10714,6 +10739,10 @@ static int tavil_soc_codec_probe(struct snd_soc_component *component)
 	dev_info(component->dev, "%s()\n", __func__);
 	tavil = snd_soc_component_get_drvdata(component);
 	tavil->intf_type = wcd9xxx_get_intf_type();
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	/* Only a new component bind may clear the physical reset fence. */
+	WRITE_ONCE(tavil->zippo_bus_lost, false);
+#endif
 
 	control->dev_down = tavil_device_down;
 	control->post_reset = tavil_post_reset_cb;
@@ -11025,7 +11054,7 @@ static void zippo_tavil_rx_cleanup(struct tavil_priv *tavil)
 	tavil->zippo_dapm_ready = false;
 	if (tavil->zippo_rx_afe_owned) {
 		zippo_afe_clear_tavil_config();
-		tavil->zippo_rx_afe_owned = false;
+		WRITE_ONCE(tavil->zippo_rx_afe_owned, false);
 	}
 
 	ret = zippo_tavil_release_dapm_clocks(tavil);
@@ -11127,6 +11156,46 @@ static struct tavil_priv *zippo_tavil_rx_priv(struct snd_soc_pcm_runtime *rtd)
 	return snd_soc_component_get_drvdata(component);
 }
 
+/* Caller holds codec_mutex; the other payloads are static codec data. */
+static int zippo_tavil_snapshot_config(struct tavil_priv *tavil,
+				      struct snd_soc_component *component,
+				      struct zippo_afe_tavil_config *cfg,
+				      struct afe_param_cdc_slimbus_slave_cfg *slave)
+{
+	static const u8 pgd[] = { 0x00, 0x01, 0x50, 0x02, 0x17, 0x02 };
+	static const u8 ifd[] = { 0x00, 0x00, 0x50, 0x02, 0x17, 0x02 };
+	struct wcd9xxx *core = tavil->wcd9xxx;
+	struct afe_param_cdc_slimbus_slave_cfg *slave_cfg;
+
+	if (tavil->intf_type != WCD9XXX_INTERFACE_TYPE_SLIMBUS ||
+	    !core || !core->slim || !core->slim_slave ||
+	    core != dev_get_drvdata(component->dev->parent) ||
+	    sizeof(core->slim->e_addr) != sizeof(pgd) ||
+	    memcmp(&core->slim->e_addr, pgd, sizeof(pgd)) ||
+	    memcmp(&core->slim_slave->e_addr, ifd, sizeof(ifd)))
+		return -ENODEV;
+	if (READ_ONCE(tavil->zippo_bus_lost) || !READ_ONCE(core->dev_up))
+		return -ENETRESET;
+
+	slave_cfg = tavil_get_afe_config(component, AFE_SLIMBUS_SLAVE_CONFIG);
+	if (!slave_cfg)
+		return -EINVAL;
+	*slave = *slave_cfg;
+	if (slave->minor_version != 1 || slave->tx_slave_port_offset != 0 ||
+	    slave->rx_slave_port_offset != 16 ||
+	    slave->device_enum_addr_lsw != 0x02500100 ||
+	    slave->device_enum_addr_msw != 0x0217)
+		return -EINVAL;
+
+	cfg->slave = slave;
+	cfg->registers = tavil_get_afe_config(component, AFE_CDC_REGISTERS_CONFIG);
+	cfg->page = tavil_get_afe_config(component, AFE_CDC_REGISTER_PAGE_CONFIG);
+	cfg->aanc = tavil_get_afe_config(component, AFE_AANC_VERSION);
+	if (!cfg->registers || !cfg->page || !cfg->aanc)
+		return -EINVAL;
+	return 0;
+}
+
 int zippo_tavil_rx_init(struct snd_soc_pcm_runtime *rtd)
 {
 	/* Lenovo sm8150.c: msm_audrx_init, full Tavil map. */
@@ -11137,8 +11206,7 @@ int zippo_tavil_rx_init(struct snd_soc_pcm_runtime *rtd)
 	static const unsigned int rx[] = {
 		144, 145, 146, 147, 148, 149, 150, 151,
 	};
-	static const u8 pgd[] = { 0x00, 0x01, 0x50, 0x02, 0x17, 0x02 };
-	struct afe_param_cdc_slimbus_slave_cfg slave, *slave_cfg;
+	struct afe_param_cdc_slimbus_slave_cfg slave;
 	struct zippo_afe_tavil_config cfg;
 	struct snd_soc_component *component;
 	struct tavil_priv *tavil = zippo_tavil_rx_priv(rtd);
@@ -11163,45 +11231,21 @@ int zippo_tavil_rx_init(struct snd_soc_pcm_runtime *rtd)
 
 	mutex_lock(&tavil->codec_mutex);
 	core = tavil->wcd9xxx;
-	if (tavil->intf_type != WCD9XXX_INTERFACE_TYPE_SLIMBUS ||
-	    !core || !core->slim ||
-	    core != dev_get_drvdata(component->dev->parent) ||
-	    sizeof(core->slim->e_addr) != sizeof(pgd) ||
-	    memcmp(&core->slim->e_addr, pgd, sizeof(pgd))) {
-		ret = -ENODEV;
+	ret = zippo_tavil_snapshot_config(tavil, component, &cfg, &slave);
+	if (ret)
 		goto unlock_codec;
-	}
 	if (core->slim_rx_claims || core->slim_tx_claims) {
 		ret = -EBUSY;
-		goto unlock_codec;
-	}
-
-	/* Snapshot the actual codec payload; SSR rewrites it under codec_mutex. */
-	slave_cfg = tavil_get_afe_config(component, AFE_SLIMBUS_SLAVE_CONFIG);
-	if (!slave_cfg) {
-		ret = -EINVAL;
-		goto unlock_codec;
-	}
-	slave = *slave_cfg;
-	if (slave.minor_version != 1 || slave.tx_slave_port_offset != 0 ||
-	    slave.rx_slave_port_offset != 16 ||
-	    slave.device_enum_addr_lsw != 0x02500100 ||
-	    slave.device_enum_addr_msw != 0x0217) {
-		ret = -EINVAL;
-		goto unlock_codec;
-	}
-	cfg.slave = &slave;
-	cfg.registers = tavil_get_afe_config(component, AFE_CDC_REGISTERS_CONFIG);
-	cfg.page = tavil_get_afe_config(component, AFE_CDC_REGISTER_PAGE_CONFIG);
-	cfg.aanc = tavil_get_afe_config(component, AFE_AANC_VERSION);
-	if (!cfg.registers || !cfg.page || !cfg.aanc) {
-		ret = -EINVAL;
 		goto unlock_codec;
 	}
 
 	/* Same transactional implementation as the codec DAI set_channel_map. */
 	ret = zippo_tavil_claim_map_locked(tavil, core, ARRAY_SIZE(tx), tx,
 					  ARRAY_SIZE(rx), rx);
+	if (!ret) {
+		tavil->zippo_rx_pgd_la = core->slim->laddr;
+		tavil->zippo_rx_ifd_la = core->slim_slave->laddr;
+	}
 	if (!ret || core->slim_rx_claims || core->slim_tx_claims)
 		tavil->zippo_rx_owner = rtd;
 	mutex_unlock(&tavil->codec_mutex);
@@ -11209,9 +11253,14 @@ int zippo_tavil_rx_init(struct snd_soc_pcm_runtime *rtd)
 		goto cleanup;
 
 	/* Never hold the codec mutex across the synchronous DSP requests. */
-	tavil->zippo_rx_afe_owned = true;
+	WRITE_ONCE(tavil->zippo_rx_afe_owned, true);
+	if (READ_ONCE(tavil->zippo_bus_lost)) {
+		ret = -ENETRESET;
+		goto cleanup;
+	}
 	ret = zippo_afe_apply_tavil_config(&cfg);
-	if (!ret && !zippo_afe_tavil_is_configured())
+	if (!ret && (READ_ONCE(tavil->zippo_bus_lost) ||
+		     !zippo_afe_tavil_is_configured()))
 		ret = -ENETRESET;
 	if (ret)
 		goto cleanup;
@@ -11224,6 +11273,112 @@ unlock_codec:
 cleanup:
 	zippo_tavil_rx_cleanup(tavil);
 unlock_rx:
+	mutex_unlock(&tavil->zippo_rx_lock);
+	return ret;
+}
+
+/*
+ * The initial channel handles include the PGD logical address. A
+ * changed address or missing/active claim needs teardown, not replay.
+ * Caller holds codec_mutex and has quiesced all streams.
+ */
+static int zippo_tavil_check_recovery_map(struct tavil_priv *tavil)
+{
+	struct wcd9xxx *core = tavil->wcd9xxx;
+	unsigned int i;
+	u32 sph;
+	int ret;
+
+	if (!core->rx_chs || !core->tx_chs ||
+	    core->num_rx_port != WCD934X_RX_MAX ||
+	    core->num_tx_port != WCD934X_TX_MAX ||
+	    core->slim_rx_claims != BIT(WCD934X_RX_MAX) - 1 ||
+	    core->slim_tx_claims != BIT(WCD934X_TX_MAX) - 1 ||
+	    core->slim->laddr != tavil->zippo_rx_pgd_la ||
+	    core->slim_slave->laddr != tavil->zippo_rx_ifd_la)
+		return -ESTALE;
+
+	for (i = 0; i < WCD934X_TX_MAX; i++) {
+		ret = slim_get_slaveport(core->slim->laddr, i, &sph, SLIM_SRC);
+		if (ret)
+			return ret;
+		if (core->tx_chs[i].port != i ||
+		    core->tx_chs[i].ch_num != 128 + i ||
+		    core->tx_chs[i].ch_h != 128 + i ||
+		    core->tx_chs[i].sph != sph)
+			return -ESTALE;
+	}
+	for (i = 0; i < WCD934X_RX_MAX; i++) {
+		ret = slim_get_slaveport(core->slim->laddr,
+					WCD934X_RX_PORT_START_NUMBER + i,
+					&sph, SLIM_SINK);
+		if (ret)
+			return ret;
+		if (core->rx_chs[i].port != WCD934X_RX_PORT_START_NUMBER + i ||
+		    core->rx_chs[i].ch_num != 144 + i ||
+		    core->rx_chs[i].ch_h != 144 + i ||
+		    core->rx_chs[i].sph != sph)
+			return -ESTALE;
+	}
+	ret = zippo_slim_check_ready(core->slim);
+	if (ret)
+		return ret;
+	ret = zippo_slim_check_ready(core->slim_slave);
+	if (ret)
+		return ret;
+	return zippo_slim_check_idle_claims(core->slim, 128, 24);
+}
+
+/*
+ * Process-context APR-only recovery. The future card must capture an
+ * AFE epoch after reset callbacks, quiesce all streams and DAPM, keep
+ * rtd/component/bus devices alive and cancel pending work before exit.
+ * Never reopen a card, replay a physical codec reset or reclaim a map.
+ */
+int zippo_tavil_recover_afe(struct snd_soc_pcm_runtime *rtd, u64 epoch)
+{
+	struct afe_param_cdc_slimbus_slave_cfg slave;
+	struct zippo_afe_tavil_config cfg;
+	struct tavil_priv *tavil = zippo_tavil_rx_priv(rtd);
+	struct snd_soc_component *component;
+	int ret;
+
+	if (!tavil || !rtd->card || !snd_soc_card_is_instantiated(rtd->card))
+		return -EINVAL;
+	component = snd_soc_rtd_to_codec(rtd, 0)->component;
+
+	mutex_lock(&tavil->zippo_rx_lock);
+	if (!tavil->zippo_rx_ready || tavil->component != component ||
+	    tavil->zippo_rx_owner != rtd || !tavil->zippo_rx_afe_owned ||
+	    !tavil->zippo_dapm_ready) {
+		ret = -ENODEV;
+		goto unlock;
+	}
+	if (READ_ONCE(tavil->zippo_bus_lost)) {
+		ret = -ENETRESET;
+		goto unlock;
+	}
+	if (snd_soc_component_active(component) ||
+	    tavil->zippo_mclk_votes[ZIPPO_MCLK_RX] ||
+	    tavil->zippo_mclk_votes[ZIPPO_MCLK_TX]) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+
+	mutex_lock(&tavil->codec_mutex);
+	ret = zippo_tavil_snapshot_config(tavil, component, &cfg, &slave);
+	if (!ret)
+		ret = zippo_tavil_check_recovery_map(tavil);
+	mutex_unlock(&tavil->codec_mutex);
+	if (ret)
+		goto unlock;
+
+	/* The AFE transaction rejects stale tickets under its submit lock. */
+	ret = zippo_afe_reapply_tavil_config(&cfg, epoch);
+	if (!ret && (READ_ONCE(tavil->zippo_bus_lost) ||
+		     !zippo_afe_tavil_configured_in_epoch(epoch)))
+		ret = -ENETRESET;
+unlock:
 	mutex_unlock(&tavil->zippo_rx_lock);
 	return ret;
 }
@@ -11271,7 +11426,8 @@ static int zippo_tavil_clock_event(struct snd_soc_dapm_widget *w, int event,
 		goto unlock;
 	}
 	if (event == SND_SOC_DAPM_PRE_PMU) {
-		if (!tavil->zippo_rx_ready || !tavil->zippo_dapm_ready ||
+		if (READ_ONCE(tavil->zippo_bus_lost) ||
+		    !tavil->zippo_rx_ready || !tavil->zippo_dapm_ready ||
 		    !tavil->zippo_rx_owner || !tavil->zippo_rx_afe_owned ||
 		    !zippo_afe_tavil_is_configured()) {
 			ret = -EAGAIN;
@@ -11455,7 +11611,8 @@ int zippo_tavil_prepare_dapm(struct snd_soc_pcm_runtime *rtd)
 	if (ret)
 		return ret;
 	mutex_lock(&tavil->zippo_rx_lock);
-	if (!tavil->zippo_rx_ready || tavil->zippo_rx_owner != rtd ||
+	if (READ_ONCE(tavil->zippo_bus_lost) ||
+	    !tavil->zippo_rx_ready || tavil->zippo_rx_owner != rtd ||
 	    !tavil->zippo_rx_afe_owned || !zippo_afe_tavil_is_configured()) {
 		ret = -EAGAIN;
 		goto unlock;
@@ -11487,7 +11644,8 @@ int zippo_tavil_prepare_dapm(struct snd_soc_pcm_runtime *rtd)
 		return ret;
 
 	mutex_lock(&tavil->zippo_rx_lock);
-	if (tavil->zippo_rx_owner != rtd || !tavil->zippo_rx_ready ||
+	if (READ_ONCE(tavil->zippo_bus_lost) ||
+	    tavil->zippo_rx_owner != rtd || !tavil->zippo_rx_ready ||
 	    !tavil->zippo_rx_afe_owned || !zippo_afe_tavil_is_configured())
 		ret = -ENETRESET;
 	else

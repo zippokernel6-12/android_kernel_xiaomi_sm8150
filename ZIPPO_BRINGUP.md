@@ -1776,3 +1776,65 @@ real ASoC/resource-manager dependencies. ARM64 compile/link remains
 CI-only. Android fork HEADs remain a9d0a04/55dd233. No Android changes,
 vendor blobs, DT changes, card driver, hardware testing, boot image or
 flashing.
+
+### Inactive, generation-scoped APR-only Tavil recovery
+
+The staged DAPM/MCLK graph at a0465b006be4128c14bb9951a7e0ffb89c803549
+passed Image #49 (53139633864), Kbuild #43 (53139633845) and
+DTB #63 (53139633851). Rechecked pinned Lenovo sm8150.c
+(5ec6f5cefe75eb3983a8413cb63a2718f64f4c20): the old card notifier
+clears a subset of AFE configuration on DOWN and queues a global
+codec pointer for UP. Do not copy its unchecked replay or lifetime
+assumptions into the new card.
+
+Add capture/reapply/validity helpers for an AFE recovery epoch.
+Capture requires a live, non-resetting AFE and an invalid Tavil
+batch. The same ordered four-payload/CORE readiness transaction
+accepts a recovery ticket only under its submission/epoch lock;
+stale and duplicate requests fail without clearing a newer valid
+configuration. An initial Tavil apply supersedes old tickets.
+A failed replay stays invalid, and retry is allowed only within
+the same generation. Reset, explicit clear and normal apply
+invalidate older tickets. This is local validity accounting, not
+an atomic firmware transaction or a new APR notifier.
+
+Add the inactive process-context zippo_tavil_recover_afe callback
+for the original instantiated RX runtime only. Require a live
+component, prepared graph, owned batch, no active codec streams
+or MCLK votes, exact PGD and IFD enum addresses and unchanged
+logical addresses, all 24 original codec port/channel/handle
+entries, full claim bits, and exact inactive SLIM compatibility
+ownership (no extra owned channels, definitions, connections or
+groups). Check both cached upstream logical addresses without
+enumerating or sending bus traffic. Replay the actual register,
+page, slave and AANC payloads; do not claim new channels or hold
+codec_mutex across synchronous APR. Check the same epoch again
+after the batch. The caller must quiesce streams/DAPM, keep the
+runtime, component and bus devices alive and cancel pending work
+before teardown; the cached SLIM checks are not a physical bus
+health guarantee.
+
+A real codec/SLIMbus DOWN permanently fences this component bind
+and invalidates its owned AFE batch, without taking the RX mutex
+from the legacy reset callback. Reject subsequent new RX/DAPM
+power-up and replay even if legacy post-reset reports UP; only
+fresh component probe can clear the fence. Physical reset
+recovery needs its own validated rebind/state reconstruction and
+is intentionally not attempted. Initial RX also checks the fence
+around AFE submission; existing APR handle/ACK lifetime and
+in-flight port/register/stream shutdown races are not solved.
+Do not mark a card online, restart streams, or register an
+SSR notifier/worker yet.
+
+Expanded actual-source host regressions pass: AFE stale/duplicate
+tickets, retry and invalidation during replay; SLIM cached address
+and missing/foreign/extra/active claims; Tavil uninstantiated or
+foreign runtime, active component/clock, corrupt maps, stale
+addresses, retry, reset and permanent physical-loss fence.
+Both ARM64 workflows run these tests and check the new entry
+points and required dependencies. Local YAML/Bash and patch
+whitespace checks passed; ARM64 build/link remains CI-only.
+Next: validate suitable SSR event source, card lifetime and
+quiescence, followed by separate physical reset/rebind handling.
+No card registration, DT status changes, Android changes,
+vendor blobs, hardware tests, boot image or flashing.

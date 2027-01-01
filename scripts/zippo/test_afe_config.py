@@ -100,6 +100,7 @@ static void core_tests(void)
 int main(void)
 {
  int data=0;
+ u64 ticket, newer;
  struct afe_param_cdc_reg_cfg_data regs={1,&data};
  struct afe_param_cdc_reg_page_cfg pg={0};
  struct afe_param_cdc_slimbus_slave_cfg slave={0};
@@ -166,10 +167,47 @@ int main(void)
  assert(afe_set_config(AFE_CDC_REGISTERS_CONFIG,&regs,0)==-ENETRESET && !afe_configured_cmd);
  reset_at=0; calls=0;
  assert(!zippo_afe_apply_tavil_config(&cfg));
+ /* A recovery ticket is only issued for a live, invalid batch. */
+ assert(zippo_afe_capture_recovery_epoch(NULL)==-EINVAL);
+ assert(zippo_afe_capture_recovery_epoch(&ticket)==-EALREADY);
+ zippo_afe_reset_begin();
+ assert(zippo_afe_capture_recovery_epoch(&ticket)==-ENETRESET);
+ zippo_afe_reset_end();
+ assert(!zippo_afe_capture_recovery_epoch(&ticket));
+ zippo_afe_reset_begin(); zippo_afe_reset_end();
+ assert(!zippo_afe_capture_recovery_epoch(&newer) && newer!=ticket);
+ calls=0;
+ assert(zippo_afe_reapply_tavil_config(&cfg,ticket)==-ESTALE && !calls);
+ dsp_ready=false;
+ assert(zippo_afe_reapply_tavil_config(&cfg,newer)==-EAGAIN && !calls);
+ dsp_ready=true;
+ fail_at=2;
+ assert(zippo_afe_reapply_tavil_config(&cfg,newer)==-EIO && calls==2);
+ assert(!zippo_afe_tavil_configured_in_epoch(newer));
+ calls=0; fail_at=0;
+ assert(!zippo_afe_reapply_tavil_config(&cfg,newer) && calls==4);
+ assert(zippo_afe_tavil_configured_in_epoch(newer));
+ assert(!zippo_afe_tavil_configured_in_epoch(ticket));
+ assert(zippo_afe_reapply_tavil_config(&cfg,newer)==-EALREADY && calls==4);
+ assert(zippo_afe_reapply_tavil_config(&cfg,ticket)==-ESTALE && calls==4);
+ assert(zippo_afe_tavil_is_configured());
+ /* A normal Tavil write also supersedes any queued recovery. */
+ assert(!afe_set_config(AFE_CDC_REGISTERS_CONFIG,&regs,0));
+ assert(!zippo_afe_capture_recovery_epoch(&ticket) && ticket!=newer);
+ calls=0;
+ assert(zippo_afe_reapply_tavil_config(&cfg,newer)==-ESTALE && !calls);
+ reset_at=3;
+ assert(zippo_afe_reapply_tavil_config(&cfg,ticket)==-ENETRESET && calls==3);
+ assert(!zippo_afe_tavil_is_configured());
+ calls=0; reset_at=0;
+ assert(zippo_afe_reapply_tavil_config(&cfg,ticket)==-ESTALE && !calls);
+ assert(!zippo_afe_capture_recovery_epoch(&newer));
+ assert(!zippo_afe_reapply_tavil_config(&cfg,newer));
  zippo_afe_set_live(false);
+ assert(zippo_afe_capture_recovery_epoch(&ticket)==-ENETRESET);
  assert(!zippo_afe_tavil_is_configured() && !afe_configured_cmd);
  assert(!zippo_afe_config_lock && !zippo_afe_submit_lock && !zippo_afe_resets);
- puts("AFE readiness, ordered batch, 12 injected failure/reset/clear cases and CORE reply matching passed");
+ puts("AFE readiness, ordered batch, 12 injected failure/reset/clear cases, recovery epochs and CORE reply matching passed");
 }
 """
 

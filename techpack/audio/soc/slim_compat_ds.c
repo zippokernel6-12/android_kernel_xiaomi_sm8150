@@ -637,6 +637,55 @@ static struct dslim_ch dslim_chs[DSLIM_MAX_CH];
 static struct dslim_grp dslim_grps[DSLIM_MAX_CH];
 static DEFINE_MUTEX(dslim_ch_lock);
 
+#ifdef CONFIG_ZIPPO_AUDIO_SLIM_COMPAT
+/* Caller preserves the downstream and upstream device lifetimes. */
+int zippo_slim_check_ready(struct slim_device *sb)
+{
+	if (!sb || !sb->compat_up)
+		return -ENODEV;
+
+	return rslim_check_cached_laddr(sb->compat_up, sb->laddr);
+}
+
+/*
+ * Read-only ownership audit. Never allocate a replacement claim or
+ * remove a group to make a reset recovery appear successful.
+ */
+int zippo_slim_check_idle_claims(struct slim_device *sb,
+				 unsigned int first, unsigned int count)
+{
+	unsigned int i;
+	int ret = 0;
+
+	if (!sb || !count || first >= DSLIM_MAX_CH ||
+	    count > DSLIM_MAX_CH - first)
+		return -EINVAL;
+
+	mutex_lock(&dslim_ch_lock);
+	for (i = 0; i < DSLIM_MAX_CH; i++) {
+		struct dslim_ch *ch = &dslim_chs[i];
+
+		if (i < first || i >= first + count) {
+			if (ch->owner == sb) {
+				ret = -EBUSY;
+				break;
+			}
+			continue;
+		}
+		if (!ch->used || ch->owner != sb) {
+			ret = -ESTALE;
+			break;
+		}
+		if (ch->grph || ch->defined || ch->connected) {
+			ret = -EBUSY;
+			break;
+		}
+	}
+	mutex_unlock(&dslim_ch_lock);
+	return ret;
+}
+#endif
+
 #define DSLIM_PH_LA(h)		(((h) >> 16) & 0xff)
 #define DSLIM_PH_FLOW(h)	(((h) >> 8) & 0xff)
 #define DSLIM_PH_PORT(h)	((h) & 0xff)

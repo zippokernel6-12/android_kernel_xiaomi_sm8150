@@ -90,10 +90,10 @@ jobs:
           codec_obj=out/techpack/audio/asoc/codecs/wcd934x/wcd934x.o
           llvm-nm --defined-only "$codec_obj" > out/zippo-tavil-rx-defined.txt
           llvm-nm --undefined-only "$codec_obj" > out/zippo-tavil-rx-undefined.txt
-          for sym in zippo_tavil_rx_init zippo_tavil_rx_exit zippo_tavil_prepare_dapm; do
+          for sym in zippo_tavil_rx_init zippo_tavil_rx_exit zippo_tavil_prepare_dapm zippo_tavil_recover_afe; do
             grep -w "$sym" out/zippo-tavil-rx-defined.txt
           done
-          for sym in zippo_tavil_slim0_direction zippo_afe_apply_tavil_config zippo_afe_tavil_is_configured zippo_afe_clear_tavil_config wcd9xxx_init_slimslave wcd9xxx_deinit_slimslave snd_soc_dapm_new_controls snd_soc_dapm_add_routes wcd_resmgr_enable_clk_block wcd_resmgr_disable_clk_block wcd_resmgr_enable_master_bias wcd_resmgr_disable_master_bias; do
+          for sym in zippo_tavil_slim0_direction zippo_afe_apply_tavil_config zippo_afe_tavil_is_configured zippo_afe_clear_tavil_config zippo_afe_reapply_tavil_config zippo_afe_tavil_configured_in_epoch zippo_slim_check_ready zippo_slim_check_idle_claims wcd9xxx_init_slimslave wcd9xxx_deinit_slimslave snd_soc_dapm_new_controls snd_soc_dapm_add_routes wcd_resmgr_enable_clk_block wcd_resmgr_disable_clk_block wcd_resmgr_enable_master_bias wcd_resmgr_disable_master_bias; do
             grep -w "$sym" out/zippo-tavil-rx-undefined.txt
           done
           if grep -E '__initcall|init_module' out/zippo-tavil-slim0-defined.txt; then
@@ -106,7 +106,7 @@ jobs:
           grep -w zippo_tavil_slim0_fixup out/zippo-tavil-links-undefined.txt
           grep -w zippo_tavil_slim0_ops out/zippo-tavil-links-undefined.txt
           llvm-nm --defined-only out/techpack/audio/dsp/q6afe.o > out/zippo-afe-defined.txt
-          for sym in zippo_afe_apply_tavil_config zippo_afe_tavil_is_configured zippo_afe_clear_tavil_config zippo_afe_reset_begin zippo_afe_reset_end; do
+          for sym in zippo_afe_apply_tavil_config zippo_afe_tavil_is_configured zippo_afe_clear_tavil_config zippo_afe_reset_begin zippo_afe_reset_end zippo_afe_capture_recovery_epoch zippo_afe_reapply_tavil_config zippo_afe_tavil_configured_in_epoch; do
             grep -w "$sym" out/zippo-afe-defined.txt
           done
           llvm-nm --undefined-only out/techpack/audio/dsp/q6core.o > out/zippo-core-undefined.txt
