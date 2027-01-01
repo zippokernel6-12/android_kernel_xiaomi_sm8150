@@ -5,6 +5,7 @@
 #include <linux/slab.h>
 #include <linux/debugfs.h>
 #include <linux/kernel.h>
+#include <linux/spinlock.h>
 #include <linux/kthread.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
@@ -378,6 +379,120 @@ static struct afe_ext_mclk_cb_info afe_ext_mclk;
 
 static atomic_t afe_ports_mad_type[SLIMBUS_PORT_LAST - SLIMBUS_0_RX];
 static unsigned long afe_configured_cmd;
+
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+/*
+ * Configuration validity is local bookkeeping, not a DSP rollback.
+ * Serialize send sequences, but never take the submitting mutex in
+ * the APR reset callback (which may interrupt a pending request).
+ */
+static DEFINE_MUTEX(zippo_afe_submit_lock);
+static DEFINE_SPINLOCK(zippo_afe_config_lock);
+static u64 zippo_afe_epoch;
+static unsigned int zippo_afe_resets;
+static bool zippo_afe_live;
+static bool zippo_afe_tavil_valid;
+
+#define ZIPPO_AFE_TAVIL_MASK (BIT(AFE_CDC_REGISTERS_CONFIG) | \
+			     BIT(AFE_CDC_REGISTER_PAGE_CONFIG) | \
+			     BIT(AFE_SLIMBUS_SLAVE_CONFIG) | BIT(AFE_AANC_VERSION))
+
+void zippo_afe_reset_begin(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	zippo_afe_resets++;
+	zippo_afe_epoch++;
+	afe_configured_cmd = 0;
+	zippo_afe_tavil_valid = false;
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+}
+
+void zippo_afe_reset_end(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	zippo_afe_resets--;
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+}
+
+static void zippo_afe_set_live(bool live)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	zippo_afe_live = live;
+	zippo_afe_epoch++;
+	afe_configured_cmd = 0;
+	zippo_afe_tavil_valid = false;
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+}
+
+static int zippo_afe_begin_config(unsigned long mask, u64 *epoch)
+{
+	unsigned long flags;
+	int ret = 0;
+
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	if (!zippo_afe_live || zippo_afe_resets) {
+		ret = -ENETRESET;
+	} else {
+		afe_configured_cmd &= ~mask;
+		if (mask & ZIPPO_AFE_TAVIL_MASK)
+			zippo_afe_tavil_valid = false;
+		*epoch = zippo_afe_epoch;
+	}
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+	return ret;
+}
+
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+static bool zippo_afe_epoch_valid(u64 epoch)
+{
+	unsigned long flags;
+	bool valid;
+
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	valid = zippo_afe_live && !zippo_afe_resets &&
+		epoch == zippo_afe_epoch;
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+	return valid;
+}
+#endif
+
+static int zippo_afe_finish_config(unsigned long mask, u64 epoch,
+				   bool batch, int ret)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	if (!zippo_afe_live || zippo_afe_resets || epoch != zippo_afe_epoch) {
+		if (!ret)
+			ret = -ENETRESET;
+	} else if (!ret) {
+		afe_configured_cmd |= mask;
+		if (batch)
+			zippo_afe_tavil_valid = true;
+	}
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+	return ret;
+}
+
+static void zippo_afe_invalidate(unsigned long mask)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	zippo_afe_epoch++;
+	afe_configured_cmd &= ~mask;
+	if (mask & ZIPPO_AFE_TAVIL_MASK)
+		zippo_afe_tavil_valid = false;
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+}
+#endif
+
 
 static struct afe_ctl this_afe;
 static char clk_src_name[CLK_SRC_MAX][CLK_SRC_NAME_MAX];
@@ -1125,6 +1240,9 @@ static int32_t afe_callback(struct apr_client_data *data, void *priv)
 		return -EINVAL;
 	}
 	if (data->opcode == RESET_EVENTS) {
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+		zippo_afe_reset_begin();
+#endif
 		pr_debug("%s: reset event = %d %d apr[%pK]\n",
 			__func__,
 			data->reset_event, data->reset_proc, this_afe.apr);
@@ -1184,6 +1302,9 @@ static int32_t afe_callback(struct apr_client_data *data, void *priv)
 			}
 		}
 		this_afe.rx_cb = NULL;
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+		zippo_afe_reset_end();
+#endif
 
 		return 0;
 	}
@@ -4330,7 +4451,7 @@ EXPORT_SYMBOL(afe_port_get_mad_type);
  *
  * Returns 0 on success or error value on port start failure.
  */
-int afe_set_config(enum afe_config_type config_type, void *config_data, int arg)
+static int afe_send_config(enum afe_config_type config_type, void *config_data, int arg)
 {
 	int ret;
 
@@ -4374,12 +4495,106 @@ int afe_set_config(enum afe_config_type config_type, void *config_data, int arg)
 		ret = -EINVAL;
 	}
 
+	return ret;
+}
+
+int afe_set_config(enum afe_config_type config_type, void *config_data, int arg)
+{
+	int ret;
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+	u64 epoch;
+	unsigned long mask;
+
+	if ((unsigned int)config_type >= AFE_MAX_CONFIG_TYPES || !config_data)
+		return -EINVAL;
+	mask = BIT(config_type);
+	mutex_lock(&zippo_afe_submit_lock);
+	ret = zippo_afe_begin_config(mask, &epoch);
+	if (!ret) {
+		ret = afe_send_config(config_type, config_data, arg);
+		ret = zippo_afe_finish_config(mask, epoch, false, ret);
+	}
+	mutex_unlock(&zippo_afe_submit_lock);
+#else
+	ret = afe_send_config(config_type, config_data, arg);
 	if (!ret)
 		set_bit(config_type, &afe_configured_cmd);
-
+#endif
 	return ret;
 }
 EXPORT_SYMBOL(afe_set_config);
+
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+/*
+ * Initial Tavil global AFE configuration in Lenovo's order.
+ * An unsuccessful attempt never publishes a partially valid batch.
+ * Firmware may have received some commands: a retry resends all four.
+ */
+int zippo_afe_apply_tavil_config(const struct zippo_afe_tavil_config *cfg)
+{
+	static const enum afe_config_type order[] = {
+		AFE_CDC_REGISTERS_CONFIG,
+		AFE_CDC_REGISTER_PAGE_CONFIG,
+		AFE_SLIMBUS_SLAVE_CONFIG,
+		AFE_AANC_VERSION,
+	};
+	void *data[ARRAY_SIZE(order)];
+	u64 epoch;
+	unsigned int i;
+	int ret;
+
+	if (!cfg || !cfg->registers || !cfg->registers->num_registers ||
+	    !cfg->registers->reg_data || !cfg->page || !cfg->slave || !cfg->aanc)
+		return -EINVAL;
+
+	data[0] = cfg->registers;
+	data[1] = cfg->page;
+	data[2] = cfg->slave;
+	data[3] = cfg->aanc;
+
+	mutex_lock(&zippo_afe_submit_lock);
+	ret = zippo_afe_begin_config(ZIPPO_AFE_TAVIL_MASK, &epoch);
+	if (ret)
+		goto unlock;
+
+	if (!q6core_is_adsp_ready()) {
+		ret = -EAGAIN;
+		goto finish;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(order); i++) {
+		if (!zippo_afe_epoch_valid(epoch)) {
+			ret = -ENETRESET;
+			break;
+		}
+		ret = afe_send_config(order[i], data[i], 0);
+		if (ret)
+			break;
+	}
+finish:
+	ret = zippo_afe_finish_config(ZIPPO_AFE_TAVIL_MASK, epoch, true, ret);
+unlock:
+	mutex_unlock(&zippo_afe_submit_lock);
+	return ret;
+}
+
+bool zippo_afe_tavil_is_configured(void)
+{
+	unsigned long flags;
+	bool valid;
+
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	valid = zippo_afe_live && !zippo_afe_resets && zippo_afe_tavil_valid &&
+		(afe_configured_cmd & ZIPPO_AFE_TAVIL_MASK) == ZIPPO_AFE_TAVIL_MASK;
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+	return valid;
+}
+
+void zippo_afe_clear_tavil_config(void)
+{
+	zippo_afe_invalidate(ZIPPO_AFE_TAVIL_MASK);
+}
+#endif
 
 /*
  * afe_clear_config - If SSR happens ADSP loses AFE configs, let AFE driver know
@@ -4388,13 +4603,31 @@ EXPORT_SYMBOL(afe_set_config);
  */
 void afe_clear_config(enum afe_config_type config)
 {
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+	if ((unsigned int)config < AFE_MAX_CONFIG_TYPES)
+		zippo_afe_invalidate(BIT(config));
+#else
 	clear_bit(config, &afe_configured_cmd);
+#endif
 }
 EXPORT_SYMBOL(afe_clear_config);
 
 bool afe_has_config(enum afe_config_type config)
 {
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+	unsigned long flags;
+	bool valid;
+
+	if ((unsigned int)config >= AFE_MAX_CONFIG_TYPES)
+		return false;
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	valid = zippo_afe_live && !zippo_afe_resets &&
+		!!(afe_configured_cmd & BIT(config));
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+	return valid;
+#else
 	return !!test_bit(config, &afe_configured_cmd);
+#endif
 }
 
 int afe_send_spdif_clk_cfg(struct afe_param_id_spdif_clk_cfg *cfg,
@@ -6134,6 +6367,11 @@ static int __afe_port_start(u16 port_id, union afe_port_config *afe_config,
 		ret = -EINVAL;
 		return ret;
 	}
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	if ((port_id == SLIMBUS_0_RX || port_id == SLIMBUS_0_TX) &&
+	    !zippo_afe_tavil_is_configured())
+		return -EAGAIN;
+#endif
 	if (port_id == RT_PROXY_PORT_002_RX) {
 		if (proxy_afe_started) {
 			pr_debug("%s: afe port already started, port id 0x%x\n",
@@ -12885,13 +13123,21 @@ int __init afe_init(void)
 	for (i = 0; i < MAX_LSM_SESSIONS; i++)
 		this_afe.lsm_afe_ports[i] = 0xffff;
 	ret = afe_init_cal_data();
-	if (ret)
+	if (ret) {
 		pr_err("%s: could not init cal data! %d\n", __func__, ret);
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+		wakeup_source_unregister(wl.ws);
+		return ret;
+#endif
+	}
 
 	config_debug_fs_init();
 
 	this_afe.uevent_data = kzalloc(sizeof(*(this_afe.uevent_data)), GFP_KERNEL);
 	if (!this_afe.uevent_data) {
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+		afe_delete_cal_data();
+#endif
 		wakeup_source_unregister(wl.ws);
 		return -ENOMEM;
 	}
@@ -12909,12 +13155,18 @@ int __init afe_init(void)
 
 	this_afe.event_notifier.notifier_call  = afe_aud_event_notify;
 	msm_aud_evt_blocking_register_client(&this_afe.event_notifier);
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+	zippo_afe_set_live(true);
+#endif
 
 	return 0;
 }
 
 void afe_exit(void)
 {
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+	zippo_afe_set_live(false);
+#endif
 #ifdef CONFIG_SND_SOC_TFA9874_FOR_DAVI
 	afe_unmap_rtac_block(&this_afe.tfa_cal.map_data.map_handle);
 #endif /*CONFIG_SND_SOC_TFA9874_FOR_DAVI*/

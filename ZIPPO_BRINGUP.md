@@ -1560,3 +1560,74 @@ and compile/link their usual ARM64 targets. YAML and Bash parse
 checks passed. DTB, Android forks (a9d0a04/55dd233), vendor blobs,
 physical topology, firmware, hardware activation and boot/flash
 images are unchanged.
+
+### Reset-scoped AFE configuration and strict CORE readiness
+
+Transactional Tavil channel claims at
+665ab68ee2bbd774d47f2bf6a56442bb3d328d11 passed Image #46
+(53111073087), Kbuild #40 (53111073081) and DTB #60 (53111073070).
+The pinned Lenovo sm8150.c (5ec6f5cefe75eb3983a8413cb63a2718f64f4c20)
+msm_afe_set_config / msm_adsp_power_up_config / msm_audrx_init
+sends the codec registers, register-page assignment, SLIMbus
+slave configuration (including CDC_REG_CFG_INIT in the AFE
+dispatcher) and AANC version. The original code can ignore page
+or power-up errors; do not inherit that behavior. The target
+Tavil exposes those four payloads via tavil_get_afe_config.
+The future RX init must supply the actual codec payloads and own
+their lifetime, not synthesize register data or configure MAD,
+amplifier or per-port parameters at this stage.
+
+For the Zippo QDSP6 profile, serialize config submission and keep
+an IRQ-safe configuration epoch. CORE and AFE APR RESET_EVENTS
+both invalidate the whole local mask and reject submissions until
+their reset callbacks end; nested callbacks remain counted.
+Explicit clear operations invalidate in-flight submissions too.
+The AFE configuration path cannot run until its init completed,
+including calibration allocation. Validate enum/pointer inputs;
+only successful sends in the same epoch publish flags. The older
+Raphael send dispatch and success accounting remain unchanged.
+
+Add the typed zippo_afe_apply_tavil_config API under the existing
+ZIPPO_AUDIO_MACHINE_LINKS option. Require all four payloads and
+the CORE readiness reply, send in the Lenovo order and publish
+all four local bits plus the batch-valid flag atomically only
+after success. Any failed batch is locally invalid and a retry
+must resend all four, not pretend the DSP rolled back. A single
+config update cannot assert complete batch validity. Require the
+valid batch before starting either SLIM0 AFE port through
+__afe_port_start; explicit clear_tavil_config clears all four.
+No caller is registered yet and the disabled DT is unchanged.
+
+CORE GET_STATE previously accepted any nonzero state and used a
+shared response flag also signalled by unrelated commands. On
+Zippo, accept exactly ADSP_MODULES_READY_AVS_STATE (5), existing
+target constant; separate the state-query token/reply from other
+commands, ignore stale/duplicate/unmatched replies, and invalidate
+the pending request and wake it on CORE reset. Do not query
+uninitialized CORE synchronization objects; publish the init gate
+before synchronous platform probe can query, after successful cal
+and kset setup, and clear it if driver registration fails. Actual
+firmware echoing of the APR request token and state transitions
+remain hardware-unverified.
+
+The new host test scripts/zippo/test_afe_config.py compiles actual
+AFE bookkeeping/config wrappers and CORE reply-state helpers
+with mocked transport/locks. It passes 12 injected failures
+(four each of send error, reset and explicit invalidation), reset
+during readiness query, nested resets, invalid inputs, full retry,
+individual updates, reset/exit invalidation, old or unrelated
+CORE replies, duplicate reply, not-ready state and reset/timeout.
+YAML/Bash checks passed. Both Image and Kbuild CI run the host
+regression and assert the AFE batch symbols and CORE reset
+cross-references. The actual ARM64 build/link remains CI-only.
+
+This is local validity accounting, not an APR or firmware-wide
+transaction. In-flight port start and reset may still race, and
+APR handle lifetime, late AFE ACK matching, actual SLIMbus stream
+shutdown, complete Q6 init unwind and ADSP SSR/card removal still
+require review. A future real RX init must claim the verified
+Tavil map, obtain the four actual payloads, apply the batch,
+implement DAPM/MCLK, and synchronize SSR and teardown before
+card registration or hardware activation. No DT changes, Android
+changes (fork heads a9d0a04/55dd233), vendor blobs, hardware
+testing, boot image or flashing.

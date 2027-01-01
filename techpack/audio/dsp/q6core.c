@@ -18,6 +18,7 @@
 #include <linux/kobject.h>
 #include <linux/delay.h>
 #include <dsp/q6core.h>
+#include <dsp/q6afe-v2.h>
 #include <dsp/audio_cal_utils.h>
 #include <dsp/apr_audio-v2.h>
 #include <soc/snd_event.h>
@@ -92,6 +93,75 @@ struct q6core_str {
 };
 
 static struct q6core_str q6core_lcl;
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+static bool zippo_q6core_initialized;
+static DEFINE_SPINLOCK(zippo_core_state_lock);
+static u32 zippo_core_state_token;
+static u32 zippo_core_state_epoch;
+static bool zippo_core_state_pending;
+static bool zippo_core_state_reply;
+
+/* One outstanding GET_STATE under cmd_lock; ignore unrelated replies. */
+static u32 zippo_core_begin_state(u32 *epoch)
+{
+	unsigned long flags;
+	u32 token;
+
+	spin_lock_irqsave(&zippo_core_state_lock, flags);
+	token = ++zippo_core_state_token;
+	*epoch = zippo_core_state_epoch;
+	zippo_core_state_pending = true;
+	WRITE_ONCE(zippo_core_state_reply, false);
+	WRITE_ONCE(q6core_lcl.param, 0);
+	spin_unlock_irqrestore(&zippo_core_state_lock, flags);
+	return token;
+}
+
+static void zippo_core_receive_state(u32 token, u32 state)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&zippo_core_state_lock, flags);
+	if (zippo_core_state_pending && !zippo_core_state_reply &&
+	    token == zippo_core_state_token) {
+		WRITE_ONCE(q6core_lcl.param, state);
+		WRITE_ONCE(zippo_core_state_reply, true);
+	}
+	spin_unlock_irqrestore(&zippo_core_state_lock, flags);
+}
+
+static bool zippo_core_state_done(u32 epoch)
+{
+	return READ_ONCE(zippo_core_state_reply) ||
+		READ_ONCE(zippo_core_state_epoch) != epoch;
+}
+
+static bool zippo_core_finish_state(u32 epoch, bool replied)
+{
+	unsigned long flags;
+	bool valid;
+
+	spin_lock_irqsave(&zippo_core_state_lock, flags);
+	valid = replied && zippo_core_state_pending && zippo_core_state_reply &&
+		epoch == zippo_core_state_epoch &&
+		q6core_lcl.param == ADSP_MODULES_READY_AVS_STATE;
+	zippo_core_state_pending = false;
+	spin_unlock_irqrestore(&zippo_core_state_lock, flags);
+	return valid;
+}
+
+static void zippo_core_reset_state(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&zippo_core_state_lock, flags);
+	WRITE_ONCE(zippo_core_state_epoch, zippo_core_state_epoch + 1);
+	zippo_core_state_pending = false;
+	WRITE_ONCE(zippo_core_state_reply, false);
+	WRITE_ONCE(q6core_lcl.param, 0);
+	spin_unlock_irqrestore(&zippo_core_state_lock, flags);
+}
+#endif
 
 /* Global payload used for AVCS_CMD_RSP_MODULES command */
 static struct avcs_load_unload_modules_payload *rsp_payload;
@@ -385,6 +455,11 @@ static int32_t aprv2_core_fn_q(struct apr_client_data *data, void *priv)
 	}
 
 	case RESET_EVENTS:{
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+		zippo_afe_reset_begin();
+		zippo_core_reset_state();
+		wake_up(&q6core_lcl.bus_bw_req_wait);
+#endif
 		pr_debug("%s: Reset event received in Core service\n",
 			__func__);
 		/*
@@ -393,6 +468,9 @@ static int32_t aprv2_core_fn_q(struct apr_client_data *data, void *priv)
 		 */
 		apr_reset(q6core_lcl.core_handle_q);
 		q6core_lcl.core_handle_q = NULL;
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+		zippo_afe_reset_end();
+#endif
 		break;
 	}
 	case AVCS_CMDRSP_SHARED_MEM_MAP_REGIONS:
@@ -435,12 +513,16 @@ static int32_t aprv2_core_fn_q(struct apr_client_data *data, void *priv)
 			return -EINVAL;
 		}
 		payload1 = data->payload;
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+		zippo_core_receive_state(data->token, payload1[0]);
+#else
 		q6core_lcl.param = payload1[0];
 		pr_debug("%s: Received ADSP get state response 0x%x\n",
 			 __func__, q6core_lcl.param);
 		/* ensure .param is updated prior to .bus_bw_resp_received */
 		wmb();
 		q6core_lcl.bus_bw_resp_received = 1;
+#endif
 		wake_up(&q6core_lcl.bus_bw_req_wait);
 		break;
 	case AVCS_CMDRSP_GET_LICENSE_VALIDATION_RESULT:
@@ -1165,7 +1247,12 @@ bool q6core_is_adsp_ready(void)
 	int rc = 0;
 	bool ret = false;
 	struct apr_hdr hdr;
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+	u32 epoch;
 
+	if (!smp_load_acquire(&zippo_q6core_initialized))
+		return false;
+#endif
 	pr_debug("%s: enter\n", __func__);
 	memset(&hdr, 0, sizeof(hdr));
 	hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
@@ -1176,14 +1263,31 @@ bool q6core_is_adsp_ready(void)
 	mutex_lock(&(q6core_lcl.cmd_lock));
 	ocm_core_open();
 	if (q6core_lcl.core_handle_q) {
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+		hdr.token = zippo_core_begin_state(&epoch);
+#else
 		q6core_lcl.bus_bw_resp_received = 0;
+#endif
 		rc = apr_send_pkt(q6core_lcl.core_handle_q, (uint32_t *)&hdr);
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+		if (rc <= 0) {
+#else
 		if (rc < 0) {
+#endif
 			pr_err_ratelimited("%s: Get ADSP state APR packet send event %d\n",
 				__func__, rc);
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+			zippo_core_finish_state(epoch, false);
+#endif
 			goto bail;
 		}
 
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+		rc = wait_event_timeout(q6core_lcl.bus_bw_req_wait,
+					zippo_core_state_done(epoch),
+					msecs_to_jiffies(Q6_READY_TIMEOUT_MS));
+		ret = zippo_core_finish_state(epoch, rc > 0);
+#else
 		rc = wait_event_timeout(q6core_lcl.bus_bw_req_wait,
 					(q6core_lcl.bus_bw_resp_received == 1),
 					msecs_to_jiffies(Q6_READY_TIMEOUT_MS));
@@ -1192,6 +1296,7 @@ bool q6core_is_adsp_ready(void)
 			rmb();
 			ret = !!q6core_lcl.param;
 		}
+#endif
 	}
 bail:
 	pr_debug("%s: leave, rc %d, adsp ready %d\n", __func__, rc, ret);
@@ -2179,6 +2284,10 @@ static struct platform_driver q6core_driver = {
 
 int __init core_init(void)
 {
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+	int ret;
+#endif
+
 	memset(&q6core_lcl, 0, sizeof(struct q6core_str));
 	init_waitqueue_head(&q6core_lcl.bus_bw_req_wait);
 	init_waitqueue_head(&q6core_lcl.cmd_req_wait);
@@ -2190,14 +2299,37 @@ int __init core_init(void)
 	mutex_init(&q6core_lcl.cmd_lock);
 	mutex_init(&q6core_lcl.ver_lock);
 
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+	ret = q6core_init_cal_data();
+	if (ret)
+		return ret;
+	ret = q6core_init_uevent_kset();
+	if (ret) {
+		q6core_delete_cal_data();
+		return ret;
+	}
+
+	/* A synchronous probe can query AVS during driver registration. */
+	smp_store_release(&zippo_q6core_initialized, true);
+	ret = platform_driver_register(&q6core_driver);
+	if (ret) {
+		smp_store_release(&zippo_q6core_initialized, false);
+		q6core_delete_cal_data();
+	}
+	return ret;
+#else
 	q6core_init_cal_data();
 	q6core_init_uevent_kset();
 
 	return platform_driver_register(&q6core_driver);
+#endif
 }
 
 void core_exit(void)
 {
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+	smp_store_release(&zippo_q6core_initialized, false);
+#endif
 	mutex_destroy(&q6core_lcl.cmd_lock);
 	mutex_destroy(&q6core_lcl.ver_lock);
 	q6core_delete_cal_data();

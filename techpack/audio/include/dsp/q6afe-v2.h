@@ -582,6 +582,25 @@ int afe_set_config(enum afe_config_type config_type, void *config_data,
 void afe_clear_config(enum afe_config_type config);
 bool afe_has_config(enum afe_config_type config);
 
+#ifdef CONFIG_ZIPPO_AUDIO_QDSP6
+/* APR CORE and AFE callbacks invalidate the same configuration epoch. */
+void zippo_afe_reset_begin(void);
+void zippo_afe_reset_end(void);
+#endif
+
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+/* Borrowed codec payloads; caller owns their validity through the send. */
+struct zippo_afe_tavil_config {
+	struct afe_param_cdc_reg_cfg_data *registers;
+	struct afe_param_cdc_reg_page_cfg *page;
+	struct afe_param_cdc_slimbus_slave_cfg *slave;
+	struct afe_param_id_cdc_aanc_version *aanc;
+};
+int zippo_afe_apply_tavil_config(const struct zippo_afe_tavil_config *cfg);
+bool zippo_afe_tavil_is_configured(void);
+void zippo_afe_clear_tavil_config(void);
+#endif
+
 void afe_set_aanc_info(struct aanc_data *aanc_info);
 int afe_set_aanc_noise_level(int val);
 int afe_port_group_set_param(u16 group_id,
