@@ -44,6 +44,10 @@
 #include <asoc/wcd9xxx-resmgr-v2.h>
 #include <asoc/wcdcal-hwdep.h>
 #include "wcd934x-dsd.h"
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+#include <dsp/q6afe-v2.h>
+#include "../../zippo-tavil-links.h"
+#endif
 
 #define DRV_NAME "tavil_codec"
 
@@ -601,6 +605,13 @@ struct tavil_priv {
 	struct wcd934x_mbhc *mbhc;
 
 	struct mutex codec_mutex;
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	/* Serializes RX setup/exit without holding codec_mutex over APR. */
+	struct mutex zippo_rx_lock;
+	struct snd_soc_pcm_runtime *zippo_rx_owner;
+	bool zippo_rx_ready;
+	bool zippo_rx_afe_owned;
+#endif
 	struct work_struct tavil_add_child_devices_work;
 	struct hpf_work tx_hpf_work[WCD934X_NUM_DECIMATORS];
 	struct tx_mute_work tx_mute_dwork[WCD934X_NUM_DECIMATORS];
@@ -8668,15 +8679,49 @@ static int tavil_get_channel_map(const struct snd_soc_dai *dai,
 	return ret;
 }
 
+#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
+/* The caller holds codec_mutex, including through MAD list insertion. */
+static int zippo_tavil_claim_map_locked(struct tavil_priv *tavil,
+				       struct wcd9xxx *core,
+				       unsigned int tx_num,
+				       const unsigned int *tx_slot,
+				       unsigned int rx_num,
+				       const unsigned int *rx_slot)
+{
+	int ret;
+
+	if (!core || !core->slim || !core->tx_chs || !core->rx_chs ||
+	    !tx_slot || !rx_slot ||
+	    core->num_tx_port != WCD934X_TX_MAX ||
+	    core->num_rx_port != WCD934X_RX_MAX ||
+	    tx_num != WCD934X_TX_MAX || rx_num != WCD934X_RX_MAX)
+		return -EINVAL;
+	if (core->slim_rx_claims || core->slim_tx_claims ||
+	    !list_empty(&core->tx_chs[WCD934X_TX13].list))
+		return -EBUSY;
+
+	ret = wcd9xxx_init_slimslave(core, core->slim->laddr,
+				    tx_num, tx_slot, rx_num, rx_slot);
+	if (ret)
+		return ret;
+
+	/* Reserve TX13 for MAD data, without enabling a MAD route. */
+	list_add_tail(&core->tx_chs[WCD934X_TX13].list,
+		      &tavil->dai[AIF4_MAD_TX].wcd9xxx_ch_list);
+	return 0;
+}
+#endif
+
 static int tavil_set_channel_map(struct snd_soc_dai *dai,
 				 unsigned int tx_num, const unsigned int *tx_slot,
 				 unsigned int rx_num, const unsigned int *rx_slot)
 {
 	struct tavil_priv *tavil;
 	struct wcd9xxx *core;
-	struct wcd9xxx_codec_dai_data *dai_data = NULL;
 #ifdef CONFIG_ZIPPO_AUDIO_TAVIL
 	int ret;
+#else
+	struct wcd9xxx_codec_dai_data *dai_data = NULL;
 #endif
 
 	tavil = snd_soc_component_get_drvdata(dai->component);
@@ -8691,36 +8736,30 @@ static int tavil_set_channel_map(struct snd_soc_dai *dai,
 		 __func__, dai->name, dai->id, tx_num, rx_num);
 
 #ifdef CONFIG_ZIPPO_AUDIO_TAVIL
-	if (!core || !core->slim || !core->tx_chs || !core->rx_chs ||
-	    core->num_tx_port != WCD934X_TX_MAX ||
-	    core->num_rx_port != WCD934X_RX_MAX ||
-	    tx_num != WCD934X_TX_MAX || rx_num != WCD934X_RX_MAX)
-		return -EINVAL;
-
-	mutex_lock(&tavil->codec_mutex);
-	if (!list_empty(&core->tx_chs[WCD934X_TX13].list)) {
-		ret = -EBUSY;
-		goto unlock_map;
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	mutex_lock(&tavil->zippo_rx_lock);
+	if (!tavil->zippo_rx_ready || tavil->zippo_rx_owner) {
+		ret = tavil->zippo_rx_ready ? -EBUSY : -ENODEV;
+		goto unlock_rx;
 	}
-
-	ret = wcd9xxx_init_slimslave(core, core->slim->laddr,
-				    tx_num, tx_slot, rx_num, rx_slot);
-	if (ret)
-		goto unlock_map;
+#endif
+	mutex_lock(&tavil->codec_mutex);
+	ret = zippo_tavil_claim_map_locked(tavil, core, tx_num, tx_slot,
+					  rx_num, rx_slot);
+	mutex_unlock(&tavil->codec_mutex);
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+unlock_rx:
+	mutex_unlock(&tavil->zippo_rx_lock);
+#endif
+	return ret;
 #else
 	wcd9xxx_init_slimslave(core, core->slim->laddr,
 				tx_num, tx_slot, rx_num, rx_slot);
-#endif
 	/* Reserve TX13 for MAD data channel */
 	dai_data = &tavil->dai[AIF4_MAD_TX];
 	if (dai_data)
 		list_add_tail(&core->tx_chs[WCD934X_TX13].list,
 			      &dai_data->wcd9xxx_ch_list);
-#ifdef CONFIG_ZIPPO_AUDIO_TAVIL
-unlock_map:
-	mutex_unlock(&tavil->codec_mutex);
-	return ret;
-#else
 	return 0;
 #endif
 }
@@ -10679,8 +10718,12 @@ static int tavil_soc_codec_probe(struct snd_soc_component *component)
 
 	tavil->fw_data = devm_kzalloc(component->dev, sizeof(*(tavil->fw_data)),
 				      GFP_KERNEL);
-	if (!tavil->fw_data)
+	if (!tavil->fw_data) {
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+		ret = -ENOMEM;
+#endif
 		goto err;
+	}
 
 	set_bit(WCD9XXX_ANC_CAL, tavil->fw_data->cal_bit);
 	set_bit(WCD9XXX_MBHC_CAL, tavil->fw_data->cal_bit);
@@ -10821,6 +10864,11 @@ static int tavil_soc_codec_probe(struct snd_soc_component *component)
 	 * can be released allowing the codec to go to SVS2.
 	 */
 	tavil_vote_svs(tavil, false);
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	mutex_lock(&tavil->zippo_rx_lock);
+	tavil->zippo_rx_ready = true;
+	mutex_unlock(&tavil->zippo_rx_lock);
+#endif
 
 	return ret;
 
@@ -10839,12 +10887,45 @@ err:
 	return ret;
 }
 
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+/* Caller holds zippo_rx_lock; only release claims acquired by this RX init. */
+static void zippo_tavil_rx_cleanup(struct tavil_priv *tavil)
+{
+	struct wcd9xxx *core = tavil->wcd9xxx;
+	int ret;
+
+	if (!tavil->zippo_rx_owner)
+		return;
+
+	if (tavil->zippo_rx_afe_owned) {
+		zippo_afe_clear_tavil_config();
+		tavil->zippo_rx_afe_owned = false;
+	}
+
+	mutex_lock(&tavil->codec_mutex);
+	ret = wcd9xxx_deinit_slimslave(core);
+	if (ret)
+		dev_err(tavil->dev, "Zippo RX map release failed: %d\n", ret);
+	/* Failed releases stay owned until a retry or component removal. */
+	if (!core->slim_rx_claims && !core->slim_tx_claims)
+		tavil->zippo_rx_owner = NULL;
+	mutex_unlock(&tavil->codec_mutex);
+}
+#endif
+
 static void tavil_soc_codec_remove(struct snd_soc_component *component)
 {
 	struct wcd9xxx *control;
 	struct tavil_priv *tavil = snd_soc_component_get_drvdata(component);
 
 	control = dev_get_drvdata(component->dev->parent);
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	mutex_lock(&tavil->zippo_rx_lock);
+	tavil->zippo_rx_ready = false;
+	zippo_tavil_rx_cleanup(tavil);
+	tavil->zippo_rx_owner = NULL;
+	mutex_unlock(&tavil->zippo_rx_lock);
+#endif
 #ifdef CONFIG_ZIPPO_AUDIO_TAVIL
 	if (wcd9xxx_deinit_slimslave(control))
 		dev_err(component->dev, "SLIM channel release failed\n");
@@ -10885,6 +10966,142 @@ static const struct snd_soc_component_driver soc_codec_dev_tavil = {
 	.dapm_routes = tavil_audio_map,
 	.num_dapm_routes = ARRAY_SIZE(tavil_audio_map),
 };
+
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+/*
+ * Initial, inactive RX setup. A future card must call this only during
+ * single-card bind, before streams can run, and quiesce streams and SSR
+ * before exit. ASoC must keep the runtime and codec component alive.
+ */
+static struct tavil_priv *zippo_tavil_rx_priv(struct snd_soc_pcm_runtime *rtd)
+{
+	struct snd_soc_dai *dai;
+	struct snd_soc_component *component;
+
+	if (zippo_tavil_slim0_direction(rtd) != SNDRV_PCM_STREAM_PLAYBACK)
+		return NULL;
+
+	dai = snd_soc_rtd_to_codec(rtd, 0);
+	component = dai->component;
+	if (!component || component->driver != &soc_codec_dev_tavil ||
+	    !component->dev || !component->dev->parent || dai->id != AIF1_PB)
+		return NULL;
+
+	return snd_soc_component_get_drvdata(component);
+}
+
+int zippo_tavil_rx_init(struct snd_soc_pcm_runtime *rtd)
+{
+	/* Lenovo sm8150.c: msm_audrx_init, full Tavil map. */
+	static const unsigned int tx[] = {
+		128, 129, 130, 131, 132, 133, 134, 135,
+		136, 137, 138, 139, 140, 141, 142, 143,
+	};
+	static const unsigned int rx[] = {
+		144, 145, 146, 147, 148, 149, 150, 151,
+	};
+	static const u8 pgd[] = { 0x00, 0x01, 0x50, 0x02, 0x17, 0x02 };
+	struct afe_param_cdc_slimbus_slave_cfg slave, *slave_cfg;
+	struct zippo_afe_tavil_config cfg;
+	struct snd_soc_component *component;
+	struct tavil_priv *tavil = zippo_tavil_rx_priv(rtd);
+	struct wcd9xxx *core;
+	int ret;
+
+	if (!tavil)
+		return -EINVAL;
+
+	component = snd_soc_rtd_to_codec(rtd, 0)->component;
+	mutex_lock(&tavil->zippo_rx_lock);
+	if (!tavil->zippo_rx_ready || tavil->component != component) {
+		ret = -ENODEV;
+		goto unlock_rx;
+	}
+	if (tavil->zippo_rx_owner) {
+		ret = -EBUSY;
+		goto unlock_rx;
+	}
+
+	mutex_lock(&tavil->codec_mutex);
+	core = tavil->wcd9xxx;
+	if (tavil->intf_type != WCD9XXX_INTERFACE_TYPE_SLIMBUS ||
+	    !core || !core->slim ||
+	    core != dev_get_drvdata(component->dev->parent) ||
+	    sizeof(core->slim->e_addr) != sizeof(pgd) ||
+	    memcmp(&core->slim->e_addr, pgd, sizeof(pgd))) {
+		ret = -ENODEV;
+		goto unlock_codec;
+	}
+	if (core->slim_rx_claims || core->slim_tx_claims) {
+		ret = -EBUSY;
+		goto unlock_codec;
+	}
+
+	/* Snapshot the actual codec payload; SSR rewrites it under codec_mutex. */
+	slave_cfg = tavil_get_afe_config(component, AFE_SLIMBUS_SLAVE_CONFIG);
+	if (!slave_cfg) {
+		ret = -EINVAL;
+		goto unlock_codec;
+	}
+	slave = *slave_cfg;
+	if (slave.minor_version != 1 || slave.tx_slave_port_offset != 0 ||
+	    slave.rx_slave_port_offset != 16 ||
+	    slave.device_enum_addr_lsw != 0x02500100 ||
+	    slave.device_enum_addr_msw != 0x0217) {
+		ret = -EINVAL;
+		goto unlock_codec;
+	}
+	cfg.slave = &slave;
+	cfg.registers = tavil_get_afe_config(component, AFE_CDC_REGISTERS_CONFIG);
+	cfg.page = tavil_get_afe_config(component, AFE_CDC_REGISTER_PAGE_CONFIG);
+	cfg.aanc = tavil_get_afe_config(component, AFE_AANC_VERSION);
+	if (!cfg.registers || !cfg.page || !cfg.aanc) {
+		ret = -EINVAL;
+		goto unlock_codec;
+	}
+
+	/* Same transactional implementation as the codec DAI set_channel_map. */
+	ret = zippo_tavil_claim_map_locked(tavil, core, ARRAY_SIZE(tx), tx,
+					  ARRAY_SIZE(rx), rx);
+	if (!ret || core->slim_rx_claims || core->slim_tx_claims)
+		tavil->zippo_rx_owner = rtd;
+	mutex_unlock(&tavil->codec_mutex);
+	if (ret)
+		goto cleanup;
+
+	/* Never hold the codec mutex across the synchronous DSP requests. */
+	tavil->zippo_rx_afe_owned = true;
+	ret = zippo_afe_apply_tavil_config(&cfg);
+	if (!ret && !zippo_afe_tavil_is_configured())
+		ret = -ENETRESET;
+	if (ret)
+		goto cleanup;
+
+	goto unlock_rx;
+
+unlock_codec:
+	mutex_unlock(&tavil->codec_mutex);
+	goto unlock_rx;
+cleanup:
+	zippo_tavil_rx_cleanup(tavil);
+unlock_rx:
+	mutex_unlock(&tavil->zippo_rx_lock);
+	return ret;
+}
+
+void zippo_tavil_rx_exit(struct snd_soc_pcm_runtime *rtd)
+{
+	struct tavil_priv *tavil = zippo_tavil_rx_priv(rtd);
+
+	if (!tavil)
+		return;
+
+	mutex_lock(&tavil->zippo_rx_lock);
+	if (tavil->zippo_rx_owner == rtd)
+		zippo_tavil_rx_cleanup(tavil);
+	mutex_unlock(&tavil->zippo_rx_lock);
+}
+#endif
 
 #ifdef CONFIG_PM
 static int tavil_suspend(struct device *dev)
@@ -11522,6 +11739,9 @@ static int tavil_probe(struct platform_device *pdev)
 	mutex_init(&tavil->swr.write_mutex);
 	mutex_init(&tavil->swr.clk_mutex);
 	mutex_init(&tavil->codec_mutex);
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	mutex_init(&tavil->zippo_rx_lock);
+#endif
 	mutex_init(&tavil->svs_mutex);
 
 	/*
@@ -11651,6 +11871,9 @@ err_resmgr:
 	mutex_destroy(&tavil->micb_lock);
 	mutex_destroy(&tavil->svs_mutex);
 	mutex_destroy(&tavil->codec_mutex);
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	mutex_destroy(&tavil->zippo_rx_lock);
+#endif
 	mutex_destroy(&tavil->swr.read_mutex);
 	mutex_destroy(&tavil->swr.write_mutex);
 	mutex_destroy(&tavil->swr.clk_mutex);
@@ -11692,6 +11915,9 @@ static int tavil_remove_int(struct platform_device *pdev)
 	mutex_destroy(&tavil->micb_lock);
 	mutex_destroy(&tavil->svs_mutex);
 	mutex_destroy(&tavil->codec_mutex);
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	mutex_destroy(&tavil->zippo_rx_lock);
+#endif
 	mutex_destroy(&tavil->swr.read_mutex);
 	mutex_destroy(&tavil->swr.write_mutex);
 	mutex_destroy(&tavil->swr.clk_mutex);

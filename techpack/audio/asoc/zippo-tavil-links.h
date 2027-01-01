@@ -15,6 +15,11 @@ struct zippo_tavil_link_ops {
 	void (*rx_exit)(struct snd_soc_pcm_runtime *rtd);
 };
 
+/* Initial RX map/AFE callbacks only; no DAPM/MCLK, SSR or card binding. */
+int zippo_tavil_rx_init(struct snd_soc_pcm_runtime *rtd);
+void zippo_tavil_rx_exit(struct snd_soc_pcm_runtime *rtd);
+int zippo_tavil_slim0_direction(struct snd_soc_pcm_runtime *rtd);
+
 int zippo_tavil_slim0_fixup(struct snd_soc_pcm_runtime *rtd,
 			    struct snd_pcm_hw_params *params);
 extern const struct snd_soc_ops zippo_tavil_slim0_ops;

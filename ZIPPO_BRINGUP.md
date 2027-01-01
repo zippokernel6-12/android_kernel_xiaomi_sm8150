@@ -1631,3 +1631,65 @@ implement DAPM/MCLK, and synchronize SSR and teardown before
 card registration or hardware activation. No DT changes, Android
 changes (fork heads a9d0a04/55dd233), vendor blobs, hardware
 testing, boot image or flashing.
+
+### Inactive Tavil RX initialization and owned unwind
+
+The reset-scoped AFE batch at f8c1eb7ed6c8f72c6266759998a4f904f69610a2
+passed Image #47 (53117234897), Kbuild #41 (53117234925) and
+DTB #61 (53117234942). Rechecked pinned Lenovo sm8150.c
+(5ec6f5cefe75eb3983a8413cb63a2718f64f4c20), msm_audrx_init:
+the full codec map is TX 128-143, RX 144-151. Use these exact slots,
+including TX13 reserved for MAD, without enabling a MAD route.
+
+Add zippo_tavil_rx_init and zippo_tavil_rx_exit under the existing
+ZIPPO_AUDIO_MACHINE_LINKS option, in the real WCD934X component.
+Reuse the SLIM0 runtime validation and require the actual Tavil
+component driver, AIF1 playback DAI, successfully probed component,
+matching parent core, SLIMbus transport and the identified PGD
+address 00 01 50 02 17 02. Do not initialize a foreign component,
+an existing map or a second RX owner. The new path and existing
+Tavil set_channel_map DAI operation call the same locked codec
+claim implementation; this avoids a check/claim race and does not
+introduce a second SLIMbus allocation path. Serialize RX init,
+exit, ordinary map entry and codec removal with a dedicated mutex.
+Snapshot the codec's actual slave configuration under codec_mutex,
+checking minor=1, TX offset=0, RX offset=16, enum LSW=0x02500100,
+MSW=0x0217. Obtain the actual register, page and AANC payload
+pointers through tavil_get_afe_config; no fabricated AFE payload.
+Hold no codec_mutex across the synchronous reset-scoped AFE batch.
+
+Track the initiating runtime and reject duplicate initialization.
+An error before new claims must not release an existing map or
+clear another owner's AFE state. On claim failure with residual
+owned bits, retry release; on AFE error or immediate invalidation,
+clear the batch's local validity and unwind the acquired map.
+Return the original failure even if cleanup fails. Keep failed
+release bits owned for retry or component removal. A foreign or
+repeated exit cannot release someone else's channels. Component
+removal closes the RX gate and attempts owned cleanup before its
+existing general claim teardown. This is not a DSP transaction or
+proof of physical stream shutdown; failed remote deallocation and
+reset races remain hardware-unverified.
+
+The host regression scripts/zippo/test_tavil_rx.py compiles actual
+runtime validation, shared codec claim function, DAI map callback
+and RX init/exit/cleanup with mocked bus/DSP APIs. It covers the
+exact full map and borrowed/copied payloads, wrong provider/DAI/
+address/component, unready codec, missing payload, conflicting
+existing map, claim rollback including residual bits, AFE failure,
+immediate reset invalidation, retry, duplicate init/foreign exit,
+failed release retry and no APR under codec_mutex. Local host
+regression and workflow YAML/Bash checks passed. Both ARM64
+workflows run the new host test and verify the real callback,
+SLIM0 direction and AFE/claim symbol dependencies. Actual ARM64
+build/link remains CI-only.
+
+The callbacks are deliberately not installed by the constructor.
+A future card must compose them with proper DAPM/MCLK and other
+board-specific lifecycle steps, preserve the ASoC runtime and
+component lifetime, and quiesce active streams and SSR before
+exit. No automatic ADSP SSR reapply, card registration, DT status
+change, new routing, clock, GPIO or regulator activation is added.
+APR ACK/handle lifetime and hardware stream shutdown still need
+review. Android fork HEADs remain a9d0a04/55dd233; no Android
+changes, vendor blobs, hardware tests, boot image or flashing.

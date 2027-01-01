@@ -24,7 +24,7 @@
 #define ZIPPO_TAVIL_RX_FIRST 144
 #define ZIPPO_TAVIL_RX_LAST 151
 
-static int zippo_slim0_direction(struct snd_soc_pcm_runtime *rtd)
+int zippo_tavil_slim0_direction(struct snd_soc_pcm_runtime *rtd)
 {
 	struct snd_soc_dai *cpu, *codec;
 
@@ -58,7 +58,7 @@ int zippo_tavil_slim0_fixup(struct snd_soc_pcm_runtime *rtd,
 {
 	struct snd_interval *rate, *channels;
 	struct snd_mask *format;
-	int direction = zippo_slim0_direction(rtd);
+	int direction = zippo_tavil_slim0_direction(rtd);
 
 	if (direction < 0)
 		return direction;
@@ -94,7 +94,7 @@ static int zippo_tavil_slim0_hw_params(struct snd_pcm_substream *substream,
 	if (!substream || !params)
 		return -EINVAL;
 	rtd = snd_soc_substream_to_rtd(substream);
-	direction = zippo_slim0_direction(rtd);
+	direction = zippo_tavil_slim0_direction(rtd);
 	if (direction < 0)
 		return direction;
 	if (substream->stream != direction ||
