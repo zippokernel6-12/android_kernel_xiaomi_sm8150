@@ -40,7 +40,7 @@ jobs:
         run: python3 scripts/zippo/test_slim_claims.py
       - name: Test Zippo AFE configuration and CORE readiness
         run: python3 scripts/zippo/test_afe_config.py
-      - name: Test inactive Zippo Tavil RX init and unwind
+      - name: Test inactive Zippo Tavil RX, DAPM and clock unwind
         run: python3 scripts/zippo/test_tavil_rx.py
       - name: Record toolchain and configure
         run: |
@@ -241,10 +241,10 @@ jobs:
           codec_obj=out/techpack/audio/asoc/codecs/wcd934x/wcd934x.o
           llvm-nm --defined-only "$codec_obj" > out/zippo-tavil-rx-defined.txt
           llvm-nm --undefined-only "$codec_obj" > out/zippo-tavil-rx-undefined.txt
-          for sym in zippo_tavil_rx_init zippo_tavil_rx_exit; do
+          for sym in zippo_tavil_rx_init zippo_tavil_rx_exit zippo_tavil_prepare_dapm; do
             grep -w "$sym" out/zippo-tavil-rx-defined.txt
           done
-          for sym in zippo_tavil_slim0_direction zippo_afe_apply_tavil_config zippo_afe_tavil_is_configured zippo_afe_clear_tavil_config wcd9xxx_init_slimslave wcd9xxx_deinit_slimslave; do
+          for sym in zippo_tavil_slim0_direction zippo_afe_apply_tavil_config zippo_afe_tavil_is_configured zippo_afe_clear_tavil_config wcd9xxx_init_slimslave wcd9xxx_deinit_slimslave snd_soc_dapm_new_controls snd_soc_dapm_add_routes wcd_resmgr_enable_clk_block wcd_resmgr_disable_clk_block wcd_resmgr_enable_master_bias wcd_resmgr_disable_master_bias; do
             grep -w "$sym" out/zippo-tavil-rx-undefined.txt
           done
           if grep -E '__initcall|init_module' out/zippo-tavil-slim0-defined.txt; then

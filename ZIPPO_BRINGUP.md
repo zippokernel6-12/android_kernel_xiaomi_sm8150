@@ -1693,3 +1693,86 @@ change, new routing, clock, GPIO or regulator activation is added.
 APR ACK/handle lifetime and hardware stream shutdown still need
 review. Android fork HEADs remain a9d0a04/55dd233; no Android
 changes, vendor blobs, hardware tests, boot image or flashing.
+
+### Inactive Tavil DAPM graph and staged external MCLK votes
+
+The owned Tavil RX/AFE setup at 75a6016ed9bf65a8b152e23858bac91e1c6c221b
+passed Image #48 (53128864211), Kbuild #42 (53128864204) and
+DTB #62 (53128864210). Rechecked pinned Lenovo sm8150.c
+(5ec6f5cefe75eb3983a8413cb63a2718f64f4c20), msm_dapm_widgets_tavil,
+wcd_audio_paths_tavil and msm_mclk{,_tx}_event, as well as the
+effective lenovo-sm8150-overlay/common/sm8150-audio-overlay.dtsi
+and Zippo's overlay selection. The target's disabled audio DTS
+already stages nine exact route pairs and internal MCLK metadata
+9600000. Do not equate that internal MCLK rate to the physical
+LN_BB_CLK2 provider rate or add new clock/GPIO properties.
+
+Add zippo_tavil_prepare_dapm under ZIPPO_AUDIO_MACHINE_LINKS.
+It requires the owned RX/AFE batch, uninstantiated ASoC card,
+actual codec context (no name prefix), identified machine/card,
+exact staged DT route strings and the matching 9.6 MHz codec
+rate. Check all existing endpoints and supply types in the
+codec's DAPM context; do not resolve missing endpoints on other
+components. Prepare two event-driven supplies (MCLK and MCLK TX),
+three verified microphone endpoints and thirteen routes, including
+the four MCLK TX -> MIC BIAS dependencies from Lenovo's machine
+code. Linux 6.12 snd_soc_dapm_add_path rejects non-supply ->
+supply routes, unlike the legacy graph used by Lenovo. Translate
+the three MIC BIAS <- external Mic pairs to direct AMIC <-
+external Mic signal paths on the same AMIC1/2/4 pins, retaining
+the exact AMIC <- MIC BIAS dependencies. Preserve the staged
+legacy DT strings as evidence; do not parse them a second time
+as literal ASoC routes. No amplifier, additional endpoint,
+suspend policy, mixer control, MAD/VI frontend or pin selection
+is introduced.
+
+Use the actual external-clock, power, SVS, master-bias and
+resource-manager clock operations of the Tavil MCLK sequence.
+The old Tavil helper can leave SVS/power references on external
+clock failure and does not check all resource-manager returns.
+For the new DAPM supplies only, record the five acquired stages
+per supply and unwind in reverse order. A failed stage never
+drops its prerequisite references; a failed rollback retains
+its owned stages for retry and reports the original error.
+Hold the existing BG_CLK lock across each clock sequence and
+zippo_rx_lock across the owner's local bookkeeping, but do not
+hold zippo_rx_lock while creating DAPM widgets/routes. Reject
+duplicate acquisition, invalid AFE readiness and optional TX
+internal RCO mode; POST_PMD releases the acquired external
+vote even after a mode change or AFE invalidation. Do not
+change the other legacy codec clock paths. The resource manager
+and power/SVS helpers still ignore some actual register I/O
+errors; this is reference/error accounting, not an electrical
+or firmware transaction.
+
+Graph preparation is bind-only and not called by the link
+constructor. If ASoC partially adds widgets/routes and returns
+an error, the caller must abort the complete card bind, unwind RX
+and free the component graph, not retry it in place. Do not
+call snd_soc_dapm_sync in this helper. RX exit closes the DAPM
+gate and clears AFE validity; after streams and DAPM are
+quiesced it retries any remaining clock references before
+releasing channel claims. On failure it retains the RX owner
+and map until retry or component removal. Component removal
+still has a general fallback teardown and cannot guarantee
+physical clock/stream shutdown on persistent errors; rebind
+is rejected if votes remain. ADSP SSR reapply, shared resource
+manager register-error and lifetime review, existing codec DAPM
+registration error handling, ASoC error propagation during actual
+DAPM sequencing, and card-level bind/unbind remain
+necessary before registration or hardware activation.
+
+Extend scripts/zippo/test_tavil_rx.py with actual graph validation,
+routing and clock helper code compiled against mocked host APIs.
+It checks missing/wrong endpoints, invalid DT metadata, partial
+graph failure and no in-place retry, direct signal path translation
+against the 6.12 supply rule, duplicate/foreign preparation, four
+injected acquisition failures, rollback failure, independent RX/TX
+votes and release after mode/AFE changes, retained prerequisites
+during three release failures and retry of owned cleanup. Both host
+RX and DAPM/clock tests pass. Workflow YAML/Bash and patch whitespace
+checks passed; both ARM64 workflows verify the DAPM entry point and
+real ASoC/resource-manager dependencies. ARM64 compile/link remains
+CI-only. Android fork HEADs remain a9d0a04/55dd233. No Android changes,
+vendor blobs, DT changes, card driver, hardware testing, boot image or
+flashing.

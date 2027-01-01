@@ -45,6 +45,7 @@
 #include <asoc/wcdcal-hwdep.h>
 #include "wcd934x-dsd.h"
 #ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+#include <linux/of.h>
 #include <dsp/q6afe-v2.h>
 #include "../../zippo-tavil-links.h"
 #endif
@@ -551,6 +552,14 @@ struct hpf_work {
 	struct delayed_work dwork;
 };
 
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+enum zippo_tavil_supply {
+	ZIPPO_MCLK_RX,
+	ZIPPO_MCLK_TX,
+	ZIPPO_MCLK_COUNT,
+};
+#endif
+
 struct tavil_priv {
 	struct device *dev;
 	struct wcd9xxx *wcd9xxx;
@@ -611,6 +620,9 @@ struct tavil_priv {
 	struct snd_soc_pcm_runtime *zippo_rx_owner;
 	bool zippo_rx_ready;
 	bool zippo_rx_afe_owned;
+	bool zippo_dapm_attempted;
+	bool zippo_dapm_ready;
+	unsigned long zippo_mclk_votes[ZIPPO_MCLK_COUNT];
 #endif
 	struct work_struct tavil_add_child_devices_work;
 	struct hpf_work tx_hpf_work[WCD934X_NUM_DECIMATORS];
@@ -8738,7 +8750,10 @@ static int tavil_set_channel_map(struct snd_soc_dai *dai,
 #ifdef CONFIG_ZIPPO_AUDIO_TAVIL
 #ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
 	mutex_lock(&tavil->zippo_rx_lock);
-	if (!tavil->zippo_rx_ready || tavil->zippo_rx_owner) {
+	if (!tavil->zippo_rx_ready || tavil->zippo_rx_owner ||
+	    tavil->zippo_dapm_attempted ||
+	    tavil->zippo_mclk_votes[ZIPPO_MCLK_RX] ||
+	    tavil->zippo_mclk_votes[ZIPPO_MCLK_TX]) {
 		ret = tavil->zippo_rx_ready ? -EBUSY : -ENODEV;
 		goto unlock_rx;
 	}
@@ -10888,6 +10903,116 @@ err:
 }
 
 #ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+/* Each DAPM supply owns its own acquisition stages, not global users. */
+enum zippo_tavil_mclk_step {
+	ZIPPO_MCLK_POWER = BIT(0),
+	ZIPPO_MCLK_SVS = BIT(1),
+	ZIPPO_MCLK_EXTERNAL = BIT(2),
+	ZIPPO_MCLK_BIAS = BIT(3),
+	ZIPPO_MCLK_BLOCK = BIT(4),
+};
+
+/* Caller holds zippo_rx_lock and the resmgr BG_CLK lock. */
+static int zippo_tavil_mclk_put_locked(struct tavil_priv *tavil,
+				     unsigned long *held)
+{
+	int ret;
+
+	if (*held & ZIPPO_MCLK_BLOCK) {
+		ret = wcd_resmgr_disable_clk_block(tavil->resmgr, WCD_CLK_MCLK);
+		if (ret)
+			return ret;
+		*held &= ~ZIPPO_MCLK_BLOCK;
+	}
+	if (*held & ZIPPO_MCLK_BIAS) {
+		ret = wcd_resmgr_disable_master_bias(tavil->resmgr);
+		if (ret)
+			return ret;
+		*held &= ~ZIPPO_MCLK_BIAS;
+	}
+	if (*held & ZIPPO_MCLK_EXTERNAL) {
+		clk_disable_unprepare(tavil->wcd_ext_clk);
+		*held &= ~ZIPPO_MCLK_EXTERNAL;
+	}
+	if (*held & ZIPPO_MCLK_SVS) {
+		tavil_vote_svs(tavil, false);
+		*held &= ~ZIPPO_MCLK_SVS;
+	}
+	if (*held & ZIPPO_MCLK_POWER) {
+		ret = tavil_dig_core_power_collapse(tavil, POWER_COLLAPSE);
+		if (ret)
+			return ret;
+		*held &= ~ZIPPO_MCLK_POWER;
+	}
+	return 0;
+}
+
+/*
+ * Use the same external MCLK power/bias/clock sequence as Tavil's
+ * normal MCLK path, but do not inherit its unchecked return values.
+ * A failed release keeps its stage and all prerequisites owned.
+ * The resmgr's register writes are not yet transactional.
+ */
+static int zippo_tavil_mclk_get_locked(struct tavil_priv *tavil,
+				     unsigned long *held)
+{
+	int ret, err;
+
+	if (*held)
+		return -EBUSY;
+
+	ret = tavil_dig_core_power_collapse(tavil, POWER_RESUME);
+	if (ret)
+		return ret;
+	*held |= ZIPPO_MCLK_POWER;
+	tavil_vote_svs(tavil, true);
+	*held |= ZIPPO_MCLK_SVS;
+	ret = clk_prepare_enable(tavil->wcd_ext_clk);
+	if (ret)
+		goto unwind;
+	*held |= ZIPPO_MCLK_EXTERNAL;
+
+	ret = wcd_resmgr_enable_master_bias(tavil->resmgr);
+	if (ret)
+		goto unwind;
+	*held |= ZIPPO_MCLK_BIAS;
+
+	ret = wcd_resmgr_enable_clk_block(tavil->resmgr, WCD_CLK_MCLK);
+	if (ret)
+		goto unwind;
+	*held |= ZIPPO_MCLK_BLOCK;
+
+	wcd_resmgr_set_sido_input_src(tavil->resmgr, SIDO_SOURCE_RCO_BG);
+	return 0;
+
+unwind:
+	err = zippo_tavil_mclk_put_locked(tavil, held);
+	if (err)
+		dev_err(tavil->dev, "Zippo MCLK rollback failed: %d\n", err);
+	return ret;
+}
+
+/* Called after DAPM is quiesced, with zippo_rx_lock held. */
+static int zippo_tavil_release_dapm_clocks(struct tavil_priv *tavil)
+{
+	int ret;
+
+	if (!tavil->zippo_mclk_votes[ZIPPO_MCLK_TX] &&
+	    !tavil->zippo_mclk_votes[ZIPPO_MCLK_RX])
+		return 0;
+	if (IS_ERR_OR_NULL(tavil->resmgr) || IS_ERR_OR_NULL(tavil->wcd_ext_clk))
+		return -ENODEV;
+
+	WCD9XXX_V2_BG_CLK_LOCK(tavil->resmgr);
+	ret = zippo_tavil_mclk_put_locked(tavil,
+					 &tavil->zippo_mclk_votes[ZIPPO_MCLK_TX]);
+	if (!ret)
+		ret = zippo_tavil_mclk_put_locked(tavil,
+					 &tavil->zippo_mclk_votes[ZIPPO_MCLK_RX]);
+	WCD9XXX_V2_BG_CLK_UNLOCK(tavil->resmgr);
+	return ret;
+}
+
 /* Caller holds zippo_rx_lock; only release claims acquired by this RX init. */
 static void zippo_tavil_rx_cleanup(struct tavil_priv *tavil)
 {
@@ -10897,9 +11022,16 @@ static void zippo_tavil_rx_cleanup(struct tavil_priv *tavil)
 	if (!tavil->zippo_rx_owner)
 		return;
 
+	tavil->zippo_dapm_ready = false;
 	if (tavil->zippo_rx_afe_owned) {
 		zippo_afe_clear_tavil_config();
 		tavil->zippo_rx_afe_owned = false;
+	}
+
+	ret = zippo_tavil_release_dapm_clocks(tavil);
+	if (ret) {
+		dev_err(tavil->dev, "Zippo DAPM clock release failed: %d\n", ret);
+		return; /* Keep owner and map for retry; no new RX init. */
 	}
 
 	mutex_lock(&tavil->codec_mutex);
@@ -10922,7 +11054,12 @@ static void tavil_soc_codec_remove(struct snd_soc_component *component)
 #ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
 	mutex_lock(&tavil->zippo_rx_lock);
 	tavil->zippo_rx_ready = false;
+	tavil->zippo_dapm_ready = false;
 	zippo_tavil_rx_cleanup(tavil);
+	/* A rebind is possible only if no DAPM clock references remain. */
+	if (!tavil->zippo_mclk_votes[ZIPPO_MCLK_RX] &&
+	    !tavil->zippo_mclk_votes[ZIPPO_MCLK_TX])
+		tavil->zippo_dapm_attempted = false;
 	tavil->zippo_rx_owner = NULL;
 	mutex_unlock(&tavil->zippo_rx_lock);
 #endif
@@ -11017,7 +11154,9 @@ int zippo_tavil_rx_init(struct snd_soc_pcm_runtime *rtd)
 		ret = -ENODEV;
 		goto unlock_rx;
 	}
-	if (tavil->zippo_rx_owner) {
+	if (tavil->zippo_rx_owner || tavil->zippo_dapm_attempted ||
+	    tavil->zippo_mclk_votes[ZIPPO_MCLK_RX] ||
+	    tavil->zippo_mclk_votes[ZIPPO_MCLK_TX]) {
 		ret = -EBUSY;
 		goto unlock_rx;
 	}
@@ -11100,6 +11239,262 @@ void zippo_tavil_rx_exit(struct snd_soc_pcm_runtime *rtd)
 	if (tavil->zippo_rx_owner == rtd)
 		zippo_tavil_rx_cleanup(tavil);
 	mutex_unlock(&tavil->zippo_rx_lock);
+}
+
+/*
+ * Only the external MCLK path is supported here. The optional TX RCO
+ * mode is not needed by the initial direct SLIM0 profile; do not silently
+ * substitute it or switch clocks on a POST_PMD after a mode change.
+ */
+static int zippo_tavil_clock_event(struct snd_soc_dapm_widget *w, int event,
+				  enum zippo_tavil_supply supply)
+{
+	struct snd_soc_component *component;
+	struct tavil_priv *tavil;
+	unsigned long *held;
+	int ret = 0;
+
+	if (!w || !w->dapm || (unsigned int)supply >= ZIPPO_MCLK_COUNT)
+		return -EINVAL;
+	component = w->dapm->component;
+	if (!component || component->driver != &soc_codec_dev_tavil ||
+	    snd_soc_component_get_dapm(component) != w->dapm)
+		return -EINVAL;
+	tavil = snd_soc_component_get_drvdata(component);
+	if (!tavil)
+		return -ENODEV;
+
+	mutex_lock(&tavil->zippo_rx_lock);
+	held = &tavil->zippo_mclk_votes[supply];
+	if (tavil->component != component) {
+		ret = -ENODEV;
+		goto unlock;
+	}
+	if (event == SND_SOC_DAPM_PRE_PMU) {
+		if (!tavil->zippo_rx_ready || !tavil->zippo_dapm_ready ||
+		    !tavil->zippo_rx_owner || !tavil->zippo_rx_afe_owned ||
+		    !zippo_afe_tavil_is_configured()) {
+			ret = -EAGAIN;
+			goto unlock;
+		}
+		if (supply == ZIPPO_MCLK_TX &&
+		    (test_bit(CLK_MODE, &tavil->status_mask) ||
+		     test_bit(CLK_INTERNAL, &tavil->status_mask))) {
+			ret = -EOPNOTSUPP;
+			goto unlock;
+		}
+	} else if (event == SND_SOC_DAPM_POST_PMD) {
+		if (!*held)
+			goto unlock;
+	} else {
+		ret = -EINVAL;
+		goto unlock;
+	}
+
+	if (IS_ERR_OR_NULL(tavil->resmgr) || IS_ERR_OR_NULL(tavil->wcd_ext_clk)) {
+		ret = -ENODEV;
+		goto unlock;
+	}
+	WCD9XXX_V2_BG_CLK_LOCK(tavil->resmgr);
+	if (event == SND_SOC_DAPM_PRE_PMU)
+		ret = zippo_tavil_mclk_get_locked(tavil, held);
+	else
+		ret = zippo_tavil_mclk_put_locked(tavil, held);
+	WCD9XXX_V2_BG_CLK_UNLOCK(tavil->resmgr);
+unlock:
+	mutex_unlock(&tavil->zippo_rx_lock);
+	return ret;
+}
+
+static int zippo_tavil_mclk_event(struct snd_soc_dapm_widget *w,
+				 struct snd_kcontrol *kcontrol, int event)
+{
+	return zippo_tavil_clock_event(w, event, ZIPPO_MCLK_RX);
+}
+
+static int zippo_tavil_mclk_tx_event(struct snd_soc_dapm_widget *w,
+				    struct snd_kcontrol *kcontrol, int event)
+{
+	return zippo_tavil_clock_event(w, event, ZIPPO_MCLK_TX);
+}
+
+static const struct snd_soc_dapm_widget zippo_tavil_widgets[] = {
+	SND_SOC_DAPM_SUPPLY("MCLK", SND_SOC_NOPM, 0, 0,
+			    zippo_tavil_mclk_event,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_SUPPLY("MCLK TX", SND_SOC_NOPM, 0, 0,
+			    zippo_tavil_mclk_tx_event,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_MIC("Headset Mic", NULL),
+	SND_SOC_DAPM_MIC("ANCLeft Headset Mic", NULL),
+	SND_SOC_DAPM_MIC("Handset Mic", NULL),
+};
+
+/* Exact staged subset of Lenovo's common sound-tavil overlay. */
+static const char * const zippo_tavil_dt_routes[] = {
+	"AIF4 VI", "MCLK",
+	"RX_BIAS", "MCLK",
+	"MADINPUT", "MCLK",
+	"AMIC2", "MIC BIAS2",
+	"MIC BIAS2", "Headset Mic",
+	"AMIC4", "MIC BIAS4",
+	"MIC BIAS4", "ANCLeft Headset Mic",
+	"AMIC1", "MIC BIAS1",
+	"MIC BIAS1", "Handset Mic",
+};
+
+/*
+ * Linux 6.12 rejects non-supply -> supply paths. Translate the three
+ * legacy microphone -> MIC BIAS paths into direct signal paths to the
+ * same AMIC pins, retaining the existing AMIC <- BIAS dependencies.
+ * Include the four MCLK TX dependencies from wcd_audio_paths_tavil.
+ */
+static const struct snd_soc_dapm_route zippo_tavil_routes[] = {
+	{ "AIF4 VI", NULL, "MCLK" },
+	{ "RX_BIAS", NULL, "MCLK" },
+	{ "MADINPUT", NULL, "MCLK" },
+	{ "AMIC2", NULL, "MIC BIAS2" },
+	{ "AMIC2", NULL, "Headset Mic" },
+	{ "AMIC4", NULL, "MIC BIAS4" },
+	{ "AMIC4", NULL, "ANCLeft Headset Mic" },
+	{ "AMIC1", NULL, "MIC BIAS1" },
+	{ "AMIC1", NULL, "Handset Mic" },
+	{ "MIC BIAS1", NULL, "MCLK TX" },
+	{ "MIC BIAS2", NULL, "MCLK TX" },
+	{ "MIC BIAS3", NULL, "MCLK TX" },
+	{ "MIC BIAS4", NULL, "MCLK TX" },
+};
+
+static int zippo_tavil_check_dapm_dt(struct device_node *np)
+{
+	const char *route;
+	u32 rate;
+	unsigned int i;
+	int ret;
+
+	if (!np || !of_machine_is_compatible("lenovo,zippo") ||
+	    !of_device_is_compatible(np, "qcom,sm8150-asoc-snd-tavil") ||
+	    !of_device_is_available(np))
+		return -ENODEV;
+	if (of_property_count_u32_elems(np, "qcom,tavil-mclk-clk-freq") != 1 ||
+	    of_property_read_u32(np, "qcom,tavil-mclk-clk-freq", &rate) ||
+	    rate != WCD934X_MCLK_CLK_9P6MHZ)
+		return -EINVAL;
+	if (of_property_count_strings(np, "qcom,audio-routing") !=
+	    (int)ARRAY_SIZE(zippo_tavil_dt_routes))
+		return -EINVAL;
+	for (i = 0; i < ARRAY_SIZE(zippo_tavil_dt_routes); i++) {
+		ret = of_property_read_string_index(np, "qcom,audio-routing",
+						    i, &route);
+		if (ret)
+			return ret;
+		if (strcmp(route, zippo_tavil_dt_routes[i]))
+			return -EINVAL;
+	}
+	return 0;
+}
+
+/* Card bind is serialized; never resolve a missing endpoint on another codec. */
+static int zippo_tavil_check_dapm_widgets(struct snd_soc_dapm_context *dapm)
+{
+	static const struct {
+		const char *name;
+		bool supply;
+	} endpoints[] = {
+		{ "AIF4 VI", false }, { "RX_BIAS", true }, { "MADINPUT", false },
+		{ "AMIC1", false }, { "AMIC2", false }, { "AMIC4", false },
+		{ "MIC BIAS1", true }, { "MIC BIAS2", true },
+		{ "MIC BIAS3", true }, { "MIC BIAS4", true },
+	};
+	struct snd_soc_dapm_widget *w;
+	unsigned int i, matches;
+
+	for (i = 0; i < ARRAY_SIZE(endpoints); i++) {
+		matches = 0;
+		for_each_card_widgets(dapm->card, w) {
+			if (strcmp(w->name, endpoints[i].name))
+				continue;
+			if (w->dapm != dapm || w->is_supply != endpoints[i].supply)
+				return -EINVAL;
+			matches++;
+		}
+		if (matches != 1)
+			return -EINVAL;
+	}
+	for_each_card_widgets(dapm->card, w) {
+		for (i = 0; i < ARRAY_SIZE(zippo_tavil_widgets); i++)
+			if (!strcmp(w->name, zippo_tavil_widgets[i].name))
+				return -EBUSY;
+	}
+	return 0;
+}
+
+/*
+ * Bind-time graph construction only. On any failure, the caller must
+ * unwind the whole ASoC card/component graph and call RX exit, not retry
+ * a partially populated graph. Do not separately parse the legacy DT
+ * routes or sync DAPM here. No card is registered by this helper.
+ */
+int zippo_tavil_prepare_dapm(struct snd_soc_pcm_runtime *rtd)
+{
+	struct tavil_priv *tavil = zippo_tavil_rx_priv(rtd);
+	struct snd_soc_component *component;
+	struct snd_soc_dapm_context *dapm;
+	int ret;
+
+	if (!tavil || !rtd->card || !rtd->card->dev ||
+	    snd_soc_card_is_instantiated(rtd->card))
+		return -EINVAL;
+	component = snd_soc_rtd_to_codec(rtd, 0)->component;
+	dapm = snd_soc_component_get_dapm(component);
+	if (!dapm || dapm->card != rtd->card || dapm->component != component ||
+	    component->name_prefix)
+		return -EINVAL;
+
+	ret = zippo_tavil_check_dapm_dt(rtd->card->dev->of_node);
+	if (ret)
+		return ret;
+	mutex_lock(&tavil->zippo_rx_lock);
+	if (!tavil->zippo_rx_ready || tavil->zippo_rx_owner != rtd ||
+	    !tavil->zippo_rx_afe_owned || !zippo_afe_tavil_is_configured()) {
+		ret = -EAGAIN;
+		goto unlock;
+	}
+	if (tavil->zippo_dapm_attempted) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+	if (!tavil->wcd9xxx ||
+	    tavil->wcd9xxx->mclk_rate != WCD934X_MCLK_CLK_9P6MHZ ||
+	    IS_ERR_OR_NULL(tavil->resmgr) || IS_ERR_OR_NULL(tavil->wcd_ext_clk)) {
+		ret = -EINVAL;
+		goto unlock;
+	}
+	tavil->zippo_dapm_attempted = true;
+	mutex_unlock(&tavil->zippo_rx_lock);
+
+	/* Do not invert the DAPM event lock order (DAPM -> zippo_rx_lock). */
+	ret = zippo_tavil_check_dapm_widgets(dapm);
+	if (ret)
+		return ret;
+	ret = snd_soc_dapm_new_controls(dapm, zippo_tavil_widgets,
+					ARRAY_SIZE(zippo_tavil_widgets));
+	if (ret)
+		return ret;
+	ret = snd_soc_dapm_add_routes(dapm, zippo_tavil_routes,
+				     ARRAY_SIZE(zippo_tavil_routes));
+	if (ret)
+		return ret;
+
+	mutex_lock(&tavil->zippo_rx_lock);
+	if (tavil->zippo_rx_owner != rtd || !tavil->zippo_rx_ready ||
+	    !tavil->zippo_rx_afe_owned || !zippo_afe_tavil_is_configured())
+		ret = -ENETRESET;
+	else
+		tavil->zippo_dapm_ready = true;
+unlock:
+	mutex_unlock(&tavil->zippo_rx_lock);
+	return ret;
 }
 #endif
 

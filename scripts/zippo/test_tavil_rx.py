@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Exercise the actual inactive Tavil RX callbacks with mocked bus/DSP APIs."""
+"""Exercise inactive Tavil RX, DAPM graph and clock votes with mocked APIs."""
 import pathlib
 import subprocess
 import tempfile
@@ -21,6 +21,20 @@ PRE = r"""#include <assert.h>
 #define CONFIG_ZIPPO_AUDIO_TAVIL 1
 #define CONFIG_ZIPPO_AUDIO_MACHINE_LINKS 1
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define BIT(n) (1UL << (n))
+#define IS_ERR_OR_NULL(p) (!(p))
+#define WCD934X_MCLK_CLK_9P6MHZ 9600000
+#define POWER_RESUME 1
+#define POWER_COLLAPSE 0
+#define WCD_CLK_MCLK 1
+#define SIDO_SOURCE_RCO_BG 2
+#define CLK_MODE 0
+#define CLK_INTERNAL 1
+#define SND_SOC_DAPM_PRE_PMU 1
+#define SND_SOC_DAPM_POST_PMD 2
+#define SND_SOC_NOPM -1
+typedef uint32_t u32;
+static bool test_bit(unsigned n, unsigned long *p) { return (*p & BIT(n)) != 0; }
 #define WCD934X_RX_MAX 8
 #define WCD934X_TX_MAX 16
 #define WCD934X_TX13 13
@@ -43,14 +57,49 @@ static bool list_empty(struct list_head *p) { return !p->linked; }
 static void list_add_tail(struct list_head *p, struct list_head *head) {
     assert(!p->linked); p->linked = head->linked = true;
 }
-struct device { struct device *parent; void *drvdata; };
+struct device_node {
+    bool compatible, available;
+    u32 rate;
+    int count, rate_cells;
+    const char *routes[18];
+};
+struct device { struct device *parent; void *drvdata; struct device_node *of_node; };
+struct snd_soc_component;
+struct snd_soc_card;
+struct snd_soc_dapm_context {
+    struct snd_soc_component *component;
+    struct snd_soc_card *card;
+};
+struct snd_kcontrol { int unused; };
+struct snd_soc_dapm_widget {
+    const char *name;
+    struct snd_soc_dapm_context *dapm;
+    bool is_supply;
+    int (*event)(struct snd_soc_dapm_widget *, struct snd_kcontrol *, int);
+    int event_flags;
+};
+struct snd_soc_dapm_route { const char *sink, *control, *source; };
+struct snd_soc_card {
+    struct device *dev;
+    bool instantiated;
+    struct snd_soc_dapm_widget widgets[32];
+    unsigned nwidgets;
+};
+#define SND_SOC_DAPM_SUPPLY(n,r,s,i,e,f) { .name=n,.is_supply=true,.event=e,.event_flags=f }
+#define SND_SOC_DAPM_MIC(n,e) { .name=n,.event=e }
+#define snd_soc_card_is_instantiated(card) ((card)->instantiated)
+#define for_each_card_widgets(card, w) \
+    for (unsigned _wi=0; _wi<(card)->nwidgets && ((w)=&(card)->widgets[_wi]); _wi++)
 struct snd_soc_component_driver { int unused; };
 static const struct snd_soc_component_driver soc_codec_dev_tavil, foreign_driver;
 struct snd_soc_component {
     struct device *dev;
     const struct snd_soc_component_driver *driver;
     void *drvdata;
+    const char *name_prefix;
+    struct snd_soc_dapm_context dapm;
 };
+#define snd_soc_component_get_dapm(c) (&(c)->dapm)
 struct snd_soc_dai_driver { const char *name; };
 struct snd_soc_dai {
     unsigned id;
@@ -58,7 +107,11 @@ struct snd_soc_dai {
     struct snd_soc_component *component;
 };
 struct snd_soc_dai_link { unsigned num_cpus, num_codecs, id; };
-struct snd_soc_pcm_runtime { struct snd_soc_dai_link *dai_link; struct snd_soc_dai **dais; };
+struct snd_soc_pcm_runtime {
+    struct snd_soc_dai_link *dai_link;
+    struct snd_soc_dai **dais;
+    struct snd_soc_card *card;
+};
 #define snd_soc_rtd_to_cpu(rtd, i) ((rtd)->dais[i])
 #define snd_soc_rtd_to_codec(rtd, i) ((rtd)->dais[(rtd)->dai_link->num_cpus + (i)])
 #define snd_soc_component_get_drvdata(c) ((c)->drvdata)
@@ -70,6 +123,7 @@ struct wcd9xxx {
     struct wcd9xxx_ch *tx_chs, *rx_chs;
     unsigned num_tx_port, num_rx_port;
     unsigned long slim_rx_claims, slim_tx_claims;
+    u32 mclk_rate;
 };
 struct afe_param_cdc_slimbus_slave_cfg {
     uint32_t minor_version, device_enum_addr_lsw, device_enum_addr_msw;
@@ -84,6 +138,10 @@ struct zippo_afe_tavil_config {
     struct afe_param_cdc_slimbus_slave_cfg *slave;
     void *aanc;
 };
+struct mock_resmgr { int lock; };
+struct mock_clk { int unused; };
+#define WCD9XXX_V2_BG_CLK_LOCK(r) mutex_lock(&(r)->lock)
+#define WCD9XXX_V2_BG_CLK_UNLOCK(r) mutex_unlock(&(r)->lock)
 struct tavil_priv {
     struct device *dev;
     struct wcd9xxx *wcd9xxx;
@@ -91,21 +149,43 @@ struct tavil_priv {
     int codec_mutex, zippo_rx_lock, intf_type;
     struct snd_soc_pcm_runtime *zippo_rx_owner;
     bool zippo_rx_ready, zippo_rx_afe_owned;
+    bool zippo_dapm_attempted, zippo_dapm_ready;
+    unsigned long zippo_mclk_votes[2], status_mask;
+    struct mock_resmgr *resmgr;
+    struct mock_clk *wcd_ext_clk;
     struct { struct list_head wcd9xxx_ch_list; } dai[3];
     struct afe_param_cdc_slimbus_slave_cfg slimbus_slave_cfg;
 };
 static struct tavil_priv tavil;
 static struct slim_device slim = { {0, 1, 0x50, 2, 0x17, 2}, 7 };
 static struct wcd9xxx_ch tx_chs[16], rx_chs[8];
-static struct wcd9xxx core = { &slim, tx_chs, rx_chs, 16, 8, 0, 0 };
-static struct device parent = { NULL, &core }, dev = { &parent, NULL };
-static struct snd_soc_component comp = { &dev, &soc_codec_dev_tavil, &tavil };
+static struct wcd9xxx core = { &slim, tx_chs, rx_chs, 16, 8, 0, 0, 9600000 };
+static struct device_node node = {
+    true, true, 9600000, 18, 1, {
+        "AIF4 VI", "MCLK", "RX_BIAS", "MCLK", "MADINPUT", "MCLK",
+        "AMIC2", "MIC BIAS2", "MIC BIAS2", "Headset Mic",
+        "AMIC4", "MIC BIAS4", "MIC BIAS4", "ANCLeft Headset Mic",
+        "AMIC1", "MIC BIAS1", "MIC BIAS1", "Handset Mic"
+    }
+};
+static struct device parent = { .drvdata=&core }, dev = { .parent=&parent };
+static struct device carddev = { .of_node=&node };
+static struct snd_soc_card card = { .dev=&carddev };
+static struct snd_soc_component comp = {
+    .dev=&dev, .driver=&soc_codec_dev_tavil, .drvdata=&tavil,
+    .dapm={ &comp, &card }
+};
+static struct mock_resmgr resmgr;
+static struct mock_clk clk;
+static int power_users, svs_users, ext_users, bias_users, block_users, sido_calls;
+static int get_fail, put_fail, widget_err, route_err, route_calls;
+static bool machine_ok = true;
 static struct snd_soc_dai_driver cpu_drv = {"q6"}, codec_drv = {"tavil_rx1"};
 static struct snd_soc_dai cpu = {SLIMBUS_0_RX, &cpu_drv, NULL};
 static struct snd_soc_dai codec = {AIF1_PB, &codec_drv, &comp};
 static struct snd_soc_dai *dais[] = {&cpu, &codec};
 static struct snd_soc_dai_link link = {1, 1, MSM_BACKEND_DAI_SLIMBUS_0_RX};
-static struct snd_soc_pcm_runtime rtd = {&link, dais}, other = {&link, dais};
+static struct snd_soc_pcm_runtime rtd = {&link, dais, &card}, other = {&link, dais, &card};
 static int claim_calls, release_calls, apply_calls, clear_calls;
 static int claim_err, release_err, apply_err, missing_payload = -1;
 static bool leave_claims, invalidate, configured;
@@ -130,7 +210,8 @@ static int wcd9xxx_init_slimslave(struct wcd9xxx *c, u8 la,
 static int wcd9xxx_deinit_slimslave(struct wcd9xxx *c)
 {
     assert(tavil.codec_mutex && tavil.zippo_rx_lock && c == &core);
-    assert(!configured);
+    assert(!configured && !power_users && !svs_users &&
+           !ext_users && !bias_users && !block_users);
     release_calls++;
     if (release_err) return release_err;
     c->slim_tx_claims = c->slim_rx_claims = 0;
@@ -168,6 +249,128 @@ static void zippo_afe_clear_tavil_config(void) {
     assert(!tavil.codec_mutex && tavil.zippo_rx_lock);
     clear_calls++; configured = false;
 }
+
+/* Mocks assert lock order, stage order and balanced shared references. */
+static void clock_lock(void) {
+    assert(tavil.zippo_rx_lock && resmgr.lock && !tavil.codec_mutex);
+}
+static int tavil_dig_core_power_collapse(struct tavil_priv *p, int mode) {
+    assert(p == &tavil); clock_lock();
+    if (mode == POWER_RESUME) {
+        if (get_fail == 1) return -EIO;
+        power_users++;
+    } else {
+        if (put_fail == 5) return -EBUSY;
+        assert(power_users > svs_users); power_users--;
+    }
+    return 0;
+}
+static void tavil_vote_svs(struct tavil_priv *p, bool enable) {
+    assert(p == &tavil); clock_lock();
+    if (enable) { assert(power_users > svs_users); svs_users++; }
+    else { assert(svs_users > ext_users); svs_users--; }
+}
+static int clk_prepare_enable(struct mock_clk *p) {
+    assert(p == &clk); clock_lock();
+    assert(svs_users > ext_users);
+    if (get_fail == 2) return -EIO;
+    ext_users++; return 0;
+}
+static void clk_disable_unprepare(struct mock_clk *p) {
+    assert(p == &clk); clock_lock();
+    assert(ext_users > bias_users); ext_users--;
+}
+static int wcd_resmgr_enable_master_bias(struct mock_resmgr *p) {
+    assert(p == &resmgr); clock_lock();
+    assert(ext_users > bias_users);
+    if (get_fail == 3) return -EIO;
+    bias_users++; return 0;
+}
+static int wcd_resmgr_disable_master_bias(struct mock_resmgr *p) {
+    assert(p == &resmgr); clock_lock();
+    assert(bias_users > block_users);
+    if (put_fail == 2) return -EBUSY;
+    bias_users--; return 0;
+}
+static int wcd_resmgr_enable_clk_block(struct mock_resmgr *p, int type) {
+    assert(p == &resmgr && type == WCD_CLK_MCLK); clock_lock();
+    assert(bias_users > block_users);
+    if (get_fail == 4) return -EIO;
+    block_users++; return 0;
+}
+static int wcd_resmgr_disable_clk_block(struct mock_resmgr *p, int type) {
+    assert(p == &resmgr && type == WCD_CLK_MCLK); clock_lock();
+    assert(block_users > 0);
+    if (put_fail == 1) return -EBUSY;
+    block_users--; return 0;
+}
+static void wcd_resmgr_set_sido_input_src(struct mock_resmgr *p, int type) {
+    assert(p == &resmgr && type == SIDO_SOURCE_RCO_BG); clock_lock();
+    assert(block_users > 0); sido_calls++;
+}
+static bool of_machine_is_compatible(const char *s) {
+    assert(!strcmp(s, "lenovo,zippo")); return machine_ok;
+}
+static bool of_device_is_compatible(struct device_node *np, const char *s) {
+    assert(!strcmp(s, "qcom,sm8150-asoc-snd-tavil")); return np->compatible;
+}
+static bool of_device_is_available(struct device_node *np) { return np->available; }
+static int of_property_count_u32_elems(struct device_node *np, const char *s) {
+    assert(!strcmp(s, "qcom,tavil-mclk-clk-freq")); return np->rate_cells;
+}
+static int of_property_read_u32(struct device_node *np, const char *s, u32 *rate) {
+    assert(!strcmp(s, "qcom,tavil-mclk-clk-freq")); *rate=np->rate; return 0;
+}
+static int of_property_count_strings(struct device_node *np, const char *s) {
+    assert(!strcmp(s, "qcom,audio-routing")); return np->count;
+}
+static int of_property_read_string_index(struct device_node *np, const char *s,
+                                         unsigned i, const char **name) {
+    assert(!strcmp(s, "qcom,audio-routing"));
+    if (i >= (unsigned)np->count || !np->routes[i]) return -EINVAL;
+    *name=np->routes[i]; return 0;
+}
+static struct snd_soc_dapm_widget *find_widget(const char *name) {
+    for (unsigned i=0; i<card.nwidgets; i++)
+        if (!strcmp(card.widgets[i].name, name)) return &card.widgets[i];
+    return NULL;
+}
+static int snd_soc_dapm_new_controls(struct snd_soc_dapm_context *dapm,
+                                    const struct snd_soc_dapm_widget *w, unsigned n) {
+    assert(dapm == &comp.dapm && !tavil.zippo_rx_lock && n == 5);
+    for (unsigned i=0; i<n; i++) {
+        assert(!find_widget(w[i].name));
+        card.widgets[card.nwidgets] = w[i];
+        card.widgets[card.nwidgets++].dapm = dapm;
+        if (widget_err) return widget_err;
+    }
+    return 0;
+}
+static int snd_soc_dapm_add_routes(struct snd_soc_dapm_context *dapm,
+                                  const struct snd_soc_dapm_route *r, int n) {
+    assert(dapm == &comp.dapm && !tavil.zippo_rx_lock && n == 13);
+    int signal=0, bias=0, clocks=0, txclocks=0;
+    for (int i=0; i<n; i++) {
+        struct snd_soc_dapm_widget *src=find_widget(r[i].source), *sink=find_widget(r[i].sink);
+        assert(src && sink && !r[i].control);
+        assert(src->dapm==dapm && sink->dapm==dapm);
+        assert(!sink->is_supply || src->is_supply); /* 6.12 rejects legacy mic->supply */
+        if (!strncmp(r[i].sink,"AMIC",4)) {
+            if (src->is_supply) bias++;
+            else {
+                const char *wanted = !strcmp(r[i].sink,"AMIC1") ? "Handset Mic" :
+                    !strcmp(r[i].sink,"AMIC2") ? "Headset Mic" :
+                    !strcmp(r[i].sink,"AMIC4") ? "ANCLeft Headset Mic" : NULL;
+                assert(wanted && !strcmp(r[i].source,wanted)); signal++;
+            }
+        } else if (!strcmp(r[i].source,"MCLK")) clocks++;
+        else if (!strcmp(r[i].source,"MCLK TX")) txclocks++;
+        else assert(0);
+    }
+    assert(signal==3 && bias==3 && clocks==3 && txclocks==4);
+    route_calls++;
+    return route_err;
+}
 """
 
 MAIN = r"""
@@ -175,7 +378,117 @@ static void empty(void) {
     assert(!core.slim_rx_claims && !core.slim_tx_claims);
     assert(!tavil.zippo_rx_owner && !tavil.zippo_rx_afe_owned && !configured);
     assert(list_empty(&tx_chs[13].list));
-    assert(!tavil.codec_mutex && !tavil.zippo_rx_lock);
+    assert(!tavil.codec_mutex && !tavil.zippo_rx_lock && !resmgr.lock);
+    assert(!tavil.zippo_mclk_votes[0] && !tavil.zippo_mclk_votes[1]);
+    assert(!power_users && !svs_users && !ext_users && !bias_users && !block_users);
+}
+
+static void reset_graph(void) {
+    static const char *names[] = {
+        "AIF4 VI", "RX_BIAS", "MADINPUT", "AMIC1", "AMIC2", "AMIC4",
+        "MIC BIAS1", "MIC BIAS2", "MIC BIAS3", "MIC BIAS4"
+    };
+    assert(!tavil.zippo_rx_owner && !tavil.zippo_mclk_votes[0] && !tavil.zippo_mclk_votes[1]);
+    tavil.zippo_dapm_attempted = tavil.zippo_dapm_ready = false;
+    card.nwidgets = ARRAY_SIZE(names);
+    for (unsigned i=0; i<card.nwidgets; i++)
+        card.widgets[i] = (struct snd_soc_dapm_widget) {
+            .name=names[i], .dapm=&comp.dapm, .is_supply=(i==1 || i>=6)
+        };
+}
+static void graph_and_clocks(void) {
+    tavil.resmgr = &resmgr; tavil.wcd_ext_clk = &clk;
+    reset_graph();
+    card.nwidgets--;
+    assert(zippo_tavil_check_dapm_widgets(&comp.dapm)==-EINVAL);
+    card.nwidgets++;
+    card.widgets[0].dapm=NULL;
+    assert(zippo_tavil_check_dapm_widgets(&comp.dapm)==-EINVAL);
+    card.widgets[0].dapm=&comp.dapm;
+    card.widgets[card.nwidgets]=card.widgets[0]; card.nwidgets++;
+    assert(zippo_tavil_check_dapm_widgets(&comp.dapm)==-EINVAL);
+    card.nwidgets--;
+    assert(zippo_tavil_prepare_dapm(&rtd) == -EAGAIN);
+    assert(zippo_tavil_rx_init(&rtd) == 0);
+    assert(zippo_tavil_prepare_dapm(&other) == -EAGAIN);
+    node.rate=19200000; assert(zippo_tavil_prepare_dapm(&rtd)==-EINVAL);
+    node.rate=9600000; node.count=17; assert(zippo_tavil_prepare_dapm(&rtd)==-EINVAL);
+    node.count=18;
+    node.routes[4]="wrong"; assert(zippo_tavil_prepare_dapm(&rtd)==-EINVAL);
+    node.routes[4]="MADINPUT";
+    node.available=false; assert(zippo_tavil_prepare_dapm(&rtd)==-ENODEV);
+    node.available=true; card.instantiated=true;
+    assert(zippo_tavil_prepare_dapm(&rtd)==-EINVAL);
+    card.instantiated=false; core.mclk_rate=12288000;
+    assert(zippo_tavil_prepare_dapm(&rtd)==-EINVAL);
+    core.mclk_rate=9600000;
+    card.widgets[1].is_supply=false;
+    assert(zippo_tavil_prepare_dapm(&rtd)==-EINVAL);
+    assert(zippo_tavil_prepare_dapm(&rtd)==-EBUSY);
+    zippo_tavil_rx_exit(&rtd); empty(); reset_graph();
+    assert(zippo_tavil_rx_init(&rtd)==0);
+    widget_err=-ENOMEM;
+    assert(zippo_tavil_prepare_dapm(&rtd)==-ENOMEM);
+    assert(zippo_tavil_prepare_dapm(&rtd)==-EBUSY);
+    assert(!tavil.zippo_dapm_ready && !power_users);
+    zippo_tavil_rx_exit(&rtd); empty(); reset_graph(); widget_err=0;
+    assert(zippo_tavil_rx_init(&rtd)==0);
+    route_err=-EINVAL;
+    assert(zippo_tavil_prepare_dapm(&rtd)==-EINVAL);
+    assert(!tavil.zippo_dapm_ready);
+    zippo_tavil_rx_exit(&rtd); empty(); reset_graph(); route_err=0;
+    assert(zippo_tavil_rx_init(&rtd)==0);
+    assert(zippo_tavil_prepare_dapm(&rtd)==0 && tavil.zippo_dapm_ready);
+    assert(zippo_tavil_prepare_dapm(&rtd)==-EBUSY);
+    assert(route_calls==2 && !power_users && !sido_calls);
+    struct snd_soc_dapm_widget *r=find_widget("MCLK"), *t=find_widget("MCLK TX");
+    assert(r && t && r->event && t->event);
+    assert(r->event(r,NULL,SND_SOC_DAPM_POST_PMD)==0);
+    assert(r->event(r,NULL,99)==-EINVAL);
+    assert(zippo_tavil_clock_event(NULL,SND_SOC_DAPM_PRE_PMU,ZIPPO_MCLK_RX)==-EINVAL);
+    assert(zippo_tavil_clock_event(r,SND_SOC_DAPM_PRE_PMU,ZIPPO_MCLK_COUNT)==-EINVAL);
+    tavil.status_mask=BIT(CLK_MODE);
+    assert(t->event(t,NULL,SND_SOC_DAPM_PRE_PMU)==-EOPNOTSUPP);
+    tavil.status_mask=0;
+    for (get_fail=1; get_fail<=4; get_fail++) {
+        assert(r->event(r,NULL,SND_SOC_DAPM_PRE_PMU)==-EIO);
+        assert(!power_users && !svs_users && !ext_users && !bias_users && !block_users);
+        assert(!tavil.zippo_mclk_votes[0] && !sido_calls);
+    }
+    get_fail=4; put_fail=2;
+    assert(r->event(r,NULL,SND_SOC_DAPM_PRE_PMU)==-EIO);
+    assert(power_users==1 && svs_users==1 && ext_users==1 && bias_users==1 && !block_users);
+    assert(r->event(r,NULL,SND_SOC_DAPM_PRE_PMU)==-EBUSY);
+    put_fail=0; get_fail=0;
+    assert(r->event(r,NULL,SND_SOC_DAPM_POST_PMD)==0);
+    assert(!power_users && !tavil.zippo_mclk_votes[0]);
+    assert(r->event(r,NULL,SND_SOC_DAPM_PRE_PMU)==0);
+    assert(r->event(r,NULL,SND_SOC_DAPM_PRE_PMU)==-EBUSY);
+    assert(t->event(t,NULL,SND_SOC_DAPM_PRE_PMU)==0);
+    assert(power_users==2 && block_users==2 && sido_calls==2);
+    tavil.status_mask=BIT(CLK_MODE);
+    assert(t->event(t,NULL,SND_SOC_DAPM_POST_PMD)==0);
+    assert(power_users==1 && block_users==1);
+    tavil.status_mask=0;
+    configured=false;
+    assert(t->event(t,NULL,SND_SOC_DAPM_PRE_PMU)==-EAGAIN);
+    put_fail=1;
+    assert(r->event(r,NULL,SND_SOC_DAPM_POST_PMD)==-EBUSY);
+    assert(block_users==1 && tavil.zippo_mclk_votes[0]);
+    zippo_tavil_rx_exit(&rtd);
+    assert(tavil.zippo_rx_owner==&rtd && core.slim_tx_claims==0xffff);
+    assert(!tavil.zippo_dapm_ready && !tavil.zippo_rx_afe_owned);
+    put_fail=2;
+    zippo_tavil_rx_exit(&rtd);
+    assert(!block_users && bias_users==1 && ext_users==1);
+    put_fail=5;
+    zippo_tavil_rx_exit(&rtd);
+    assert(!bias_users && !ext_users && !svs_users && power_users==1);
+    put_fail=0;
+    zippo_tavil_rx_exit(&rtd); empty();
+    assert(zippo_tavil_rx_init(&rtd)==-EBUSY); /* Graph must be torn down. */
+    reset_graph();
+    puts("Tavil DAPM translated routes and staged MCLK ownership: PASS");
 }
 int main(void)
 {
@@ -286,6 +599,7 @@ int main(void)
     mutex_unlock(&tavil.zippo_rx_lock);
     empty();
     puts("Tavil RX callback ownership, payload, rollback and retry: PASS");
+    graph_and_clocks();
     return 0;
 }
 """
@@ -295,10 +609,11 @@ def main():
     s = SLIM.read_text()
     source = "\n".join((
         PRE,
+        section(c, "enum zippo_tavil_supply {", "#endif"),
         section(s, "int zippo_tavil_slim0_direction(", "int zippo_tavil_slim0_fixup("),
         section(c, "static int zippo_tavil_claim_map_locked(", "#endif"),
         section(c, "static int tavil_set_channel_map(", "static int tavil_startup("),
-        section(c, "static void zippo_tavil_rx_cleanup(", "#endif"),
+        section(c, "enum zippo_tavil_mclk_step {", "#endif"),
         section(c, "static struct tavil_priv *zippo_tavil_rx_priv(", "#endif"),
         MAIN,
     ))
@@ -306,7 +621,7 @@ def main():
         path = pathlib.Path(tmp) / "test.c"
         path.write_text(source)
         exe = pathlib.Path(tmp) / "test"
-        subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+        subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
                         str(path), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
