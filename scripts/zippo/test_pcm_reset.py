@@ -203,3 +203,139 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                     str(path), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+
+
+# Compile the actual lower-layer allocation and contiguous unmap paths.
+asm = (ROOT / "techpack/audio/dsp/q6asm.c").read_text()
+
+
+def function(signature):
+    start = asm.index(signature)
+    return asm[start:asm.index("\n}", start) + 2] + "\n"
+
+
+mock = r"""
+#include <assert.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <errno.h>
+#include <stdio.h>
+#define OUT 1
+#define ASM_ACTIVE_STREAMS_ALLOWED 1
+#define SYNC_IO_MODE 1
+#define LEGACY_PCM_MODE 0
+#define kzalloc(n, f) calloc(1, n)
+#define kfree free
+#define pr_debug(...) ((void)0)
+#define pr_err(...) ((void)0)
+#define atomic_set(p,v) (*(p)=(v))
+#define atomic_read(p) (*(p))
+#define mutex_init(p) (*(p)=1)
+#define spin_lock_init mutex_init
+#define init_waitqueue_head mutex_init
+#define mutex_lock(p) assert(++*(p)==1)
+#define mutex_unlock(p) assert(--*(p)==0)
+#define spin_lock_irqsave(p,f) do { (f)=0; mutex_lock(p); } while (0)
+#define spin_unlock_irqrestore(p,f) do { (void)(f); mutex_unlock(p); } while (0)
+typedef void (*app_cb)(void);
+typedef unsigned long phys_addr_t;
+struct list_head { struct list_head *next, *prev; };
+#define INIT_LIST_HEAD(h) ((h)->next=(h)->prev=(h))
+#define list_for_each_safe(p,n,h) for (p=(h)->next,n=p->next;p!=(h);p=n,n=p->next)
+#define list_entry(p,t,m) ((t *)(p))
+#define list_del(p) do { (p)->prev->next=(p)->next; (p)->next->prev=(p)->prev; } while (0)
+struct asm_buffer_node { struct list_head list; phys_addr_t buf_phys_addr; unsigned mmap_hdl; };
+struct audio_client {
+    int session, cmd_wait, time_wait, mem_wait, time_flag, reset, cmd_lock;
+    int cmd_state, cmd_state_pp, mem_state, unmap_cb_success;
+    unsigned path_delay, io_mode, perf_mode, stream_id;
+    app_cb cb;
+    void *priv, *fptr_cache_ops, *mmap_apr;
+    struct { struct list_head mem_map_handle; int lock, dsp_lock; } port[2];
+};
+static struct { int session_lock; struct audio_client *ac; } session[2];
+static int session_lock, mode, topology, retired, sends;
+static struct { void *apr; } this_mmap;
+static int q6asm_session_register(struct audio_client *ac)
+{
+    assert(ac->session == 1 && session[1].ac == ac);
+    assert(ac->cmd_wait && ac->time_wait && ac->mem_wait && ac->cmd_lock);
+    assert(ac->port[1].dsp_lock && ac->port[0].mem_map_handle.next);
+    if (mode == 1) ac->reset = 1;
+    return mode == 3 ? -EINVAL : 0;
+}
+static int send_asm_custom_topology(struct audio_client *ac)
+{
+    ++topology;
+    if (mode == 2) ac->reset = 1;
+    return 0;
+}
+static void q6asm_session_deregister(struct audio_client *ac)
+{
+    assert(ac->reset);
+    ++retired;
+}
+static void q6asm_session_free(struct audio_client *ac)
+{
+    session[1].ac = NULL;
+    free(ac);
+}
+struct avs_cmd_shared_mem_unmap_regions { struct { unsigned opcode; } hdr; unsigned mem_map_handle; };
+#define ASM_CMD_SHARED_MEM_UNMAP_REGIONS 42
+#define q6asm_add_mmaphdr(...) ((void)0)
+#define adsp_err_get_lnx_err_code(x) (-EINVAL)
+#define wait_event_timeout(q,cond,t) (!!(cond))
+static int apr_send_pkt(void *handle, uint32_t *data)
+{
+    struct audio_client *ac = handle;
+    assert(data && !ac->reset && !ac->unmap_cb_success);
+    ++sends;
+    if (mode == 4) ac->reset = 1;
+    else {
+        ac->mem_state = 0;
+        ac->unmap_cb_success = mode != 5;
+    }
+    return 0;
+}
+"""
+check = r"""
+int main(void)
+{
+    for (mode=1; mode<=3; ++mode) {
+        assert(!q6asm_audio_client_alloc(NULL, NULL));
+        assert(!session_lock && !session[1].session_lock && !session[1].ac);
+    }
+    assert(topology==1 && retired==2);
+    for (mode=4; mode<=7; ++mode) {
+        struct audio_client *ac=q6asm_audio_client_alloc(NULL, NULL);
+        assert(ac);
+        struct list_head *head=&ac->port[0].mem_map_handle;
+        struct asm_buffer_node *node=calloc(1,sizeof(*node));
+        node->buf_phys_addr=123;
+        node->mmap_hdl=77;
+        head->next=head->prev=&node->list;
+        node->list.next=node->list.prev=head;
+        ac->mmap_apr=ac;
+        ac->unmap_cb_success=1;
+        ac->reset=mode==6;
+        this_mmap.apr=ac->reset ? NULL : ac;
+        int rc=q6asm_memory_unmap(ac,123,0);
+        assert(rc==(mode==7 ? 0 : mode==5 ? -EINVAL : -ENETRESET));
+        assert(head->next==head && head->prev==head);
+        q6asm_session_free(ac);
+    }
+    assert(sends==3);
+    puts("ASM registration and unmap regression: passed");
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    path = pathlib.Path(tmp) / "asm.c"
+    exe = path.with_suffix("")
+    path.write_text(mock + function("static int q6asm_session_alloc(")
+                    + function("struct audio_client *q6asm_audio_client_alloc(")
+                    + function("int q6asm_memory_unmap(") + check)
+    subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    str(path), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)

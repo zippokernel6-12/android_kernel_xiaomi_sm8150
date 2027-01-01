@@ -2108,3 +2108,35 @@ No DT, board hardware, Android repositories, blobs, boot image or
 flashing changes. Next inspect lower-layer ASM command/ACK retirement
 and unmap path, then keep the proposed card registration disabled
 until the remaining dependencies have been verified.
+
+### ASM client publication and contiguous PCM buffer retirement
+
+PCM reset commit e08f6ceb3f09a06d1d6704c1b771c9006d281dd6 passed
+Image 53188195970, Kbuild 53188195888 and DTB 53188195875.
+The existing Image and Kbuild filters cover techpack/audio and
+scripts/zippo/test_pcm_reset.py. DTB runs on every branch push.
+
+The LineageOS Lenovo sm8150 kernel at
+5ec6f5cefe75eb3983a8413cb63a2718f64f4c20 registers both ASM APR
+ports before initializing the command, time and memory wait queues.
+The target also previously cleared reset after registration.
+Initialize queues, port lists, locks and state before publishing
+the session under the shared callback's per-session lock. Fail
+allocation through the existing teardown if reset is observed
+during registration or topology setup. Ignore further responses
+on a reset client while allowing both ports to retire on RESET_EVENTS.
+
+Contiguous unmap clears its previous success flag, checks reset
+before sending and after waiting, and retires its local mapping
+node on reset even when the shared APR port is already gone.
+The caller already releases the DMA buffer on confirmed ASM reset.
+The extended PCM host regression compiles the actual ASM allocation
+and unmap functions with mock callbacks. Registration failure, reset
+during registration or topology, stale success, reset before or
+during unmap and normal completion passed alongside the PCM tests.
+
+This change affects shared q6asm users. Remaining review includes
+in-flight sends, shared mmap APR reference ownership across restart,
+session ID reuse and late responses to a different client, and the
+separate non-contiguous unmap path. The mock tests do not exercise
+real IRQ concurrency. Card registration and DT remain unchanged.

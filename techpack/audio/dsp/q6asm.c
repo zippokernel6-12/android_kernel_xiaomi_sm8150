@@ -576,13 +576,19 @@ int q6asm_mmap_apr_dereg(void)
 
 static int q6asm_session_alloc(struct audio_client *ac)
 {
+	unsigned long flags;
 	int n;
 
 	for (n = 1; n <= ASM_ACTIVE_STREAMS_ALLOWED; n++) {
-		if (!(session[n].ac)) {
+		/* Publish under the lock used by the shared mmap callback. */
+		spin_lock_irqsave(&session[n].session_lock, flags);
+		if (!session[n].ac) {
+			ac->session = n;
 			session[n].ac = ac;
+			spin_unlock_irqrestore(&session[n].session_lock, flags);
 			return n;
 		}
+		spin_unlock_irqrestore(&session[n].session_lock, flags);
 	}
 	pr_err("%s: session not available\n", __func__);
 	return -ENOMEM;
@@ -1501,15 +1507,7 @@ struct audio_client *q6asm_audio_client_alloc(app_cb cb, void *priv)
 	if (!ac)
 		return NULL;
 
-	mutex_lock(&session_lock);
-	n = q6asm_session_alloc(ac);
-	if (n <= 0) {
-		pr_err("%s: ASM Session alloc fail n=%d\n", __func__, n);
-		mutex_unlock(&session_lock);
-		kfree(ac);
-		goto fail_session;
-	}
-	ac->session = n;
+	/* Both the shared mapping callback and APR can observe the client. */
 	ac->cb = cb;
 	ac->path_delay = UINT_MAX;
 	ac->priv = priv;
@@ -1518,12 +1516,6 @@ struct audio_client *q6asm_audio_client_alloc(app_cb cb, void *priv)
 	ac->fptr_cache_ops = NULL;
 	/* DSP expects stream id from 1 */
 	ac->stream_id = 1;
-
-	rc = q6asm_session_register(ac);
-	if (rc < 0) {
-		mutex_unlock(&session_lock);
-		goto fail_register;
-	}
 
 	init_waitqueue_head(&ac->cmd_wait);
 	init_waitqueue_head(&ac->time_wait);
@@ -1542,8 +1534,24 @@ struct audio_client *q6asm_audio_client_alloc(app_cb cb, void *priv)
 	atomic_set(&ac->cmd_state_pp, 0);
 	atomic_set(&ac->mem_state, 0);
 
-	rc = send_asm_custom_topology(ac);
+	mutex_lock(&session_lock);
+	n = q6asm_session_alloc(ac);
+	if (n <= 0) {
+		pr_err("%s: ASM Session alloc fail n=%d\n", __func__, n);
+		mutex_unlock(&session_lock);
+		kfree(ac);
+		goto fail_session;
+	}
+	rc = q6asm_session_register(ac);
 	if (rc < 0) {
+		mutex_unlock(&session_lock);
+		goto fail_register;
+	}
+
+	/* Never reuse a session reset during registration or setup. */
+	rc = atomic_read(&ac->reset) ? -ENETRESET :
+		send_asm_custom_topology(ac);
+	if (rc < 0 || atomic_read(&ac->reset)) {
 		mutex_unlock(&session_lock);
 		goto fail_send;
 	}
@@ -1867,8 +1875,8 @@ static int32_t q6asm_srvc_callback(struct apr_client_data *data, void *priv)
 	ac = q6asm_get_audio_client(session_id);
 	dir = q6asm_get_flag_from_token(&asm_token, ASM_DIRECTION_OFFSET);
 
-	if (!ac) {
-		pr_debug("%s: session[%d] already freed\n",
+	if (!ac || atomic_read(&ac->reset)) {
+		pr_debug("%s: session[%d] freed or reset\n",
 			 __func__, session_id);
 		if ((session_id > 0 &&
 			session_id <= ASM_ACTIVE_STREAMS_ALLOWED))
@@ -2112,6 +2120,12 @@ static int32_t q6asm_callback(struct apr_client_data *data, void *priv)
 		wake_up(&ac->mem_wait);
 		spin_unlock_irqrestore(
 			&(session[session_id].session_lock), flags);
+		return 0;
+	}
+
+	/* Both APR ports must still process their own RESET_EVENTS. */
+	if (atomic_read(&ac->reset)) {
+		spin_unlock_irqrestore(&session[session_id].session_lock, flags);
 		return 0;
 	}
 
@@ -8690,6 +8704,11 @@ int q6asm_memory_unmap(struct audio_client *ac, phys_addr_t buf_add, int dir)
 		pr_err("%s: APR handle NULL\n", __func__);
 		return -EINVAL;
 	}
+	/* Old handles must never be sent to a restarted DSP. */
+	if (atomic_read(&ac->reset)) {
+		rc = -ENETRESET;
+		goto fail_cmd;
+	}
 	if (this_mmap.apr == NULL) {
 		pr_err("%s: APR handle NULL\n", __func__);
 		return -EINVAL;
@@ -8699,6 +8718,7 @@ int q6asm_memory_unmap(struct audio_client *ac, phys_addr_t buf_add, int dir)
 	q6asm_add_mmaphdr(ac, &mem_unmap.hdr,
 			sizeof(struct avs_cmd_shared_mem_unmap_regions),
 			dir);
+	atomic_set(&ac->unmap_cb_success, 0);
 	atomic_set(&ac->mem_state, -1);
 	mem_unmap.hdr.opcode = ASM_CMD_SHARED_MEM_UNMAP_REGIONS;
 	mem_unmap.mem_map_handle = 0;
@@ -8719,6 +8739,10 @@ int q6asm_memory_unmap(struct audio_client *ac, phys_addr_t buf_add, int dir)
 		rc = 0;
 		goto fail_cmd;
 	}
+	if (atomic_read(&ac->reset)) {
+		rc = -ENETRESET;
+		goto fail_cmd;
+	}
 	rc = apr_send_pkt(ac->mmap_apr, (uint32_t *) &mem_unmap);
 	if (rc < 0) {
 		pr_err("%s: mem_unmap op[0x%x]rc[%d]\n", __func__,
@@ -8728,8 +8752,12 @@ int q6asm_memory_unmap(struct audio_client *ac, phys_addr_t buf_add, int dir)
 	}
 
 	rc = wait_event_timeout(ac->mem_wait,
-			(atomic_read(&ac->mem_state) >= 0),
+			atomic_read(&ac->reset) || atomic_read(&ac->mem_state) >= 0,
 			msecs_to_jiffies(TIMEOUT_MS));
+	if (atomic_read(&ac->reset)) {
+		rc = -ENETRESET;
+		goto fail_cmd;
+	}
 	if (!rc) {
 		pr_err("%s: timeout. waited for memory_unmap of handle 0x%x\n",
 			__func__, mem_unmap.mem_map_handle);
