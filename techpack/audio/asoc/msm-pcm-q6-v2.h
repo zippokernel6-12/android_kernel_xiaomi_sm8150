@@ -7,6 +7,7 @@
 
 #ifndef _MSM_PCM_H
 #define _MSM_PCM_H
+#include <linux/workqueue.h>
 #include <dsp/apr_audio-v2.h>
 #include <dsp/q6asm-v2.h>
 #include "msm-pcm-routing-v2.h"
@@ -73,7 +74,11 @@ struct msm_audio {
 
 	int abort; /* set when error, like sample rate mismatch */
 
+	/* Reset remains latched for the lifetime of this ASM client. */
 	bool reset_event;
+	bool reset_notify;
+	spinlock_t reset_lock;
+	struct work_struct reset_work;
 	int enabled;
 	int close_ack;
 	int cmd_ack;

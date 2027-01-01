@@ -2052,3 +2052,59 @@ changes, new card registration, physical hardware tests, boot
 image or flashing. Next: review safe userspace card state and
 active-stream shutdown/late ACK behavior, then prepare a
 registration path still gated by disabled Zippo DT.
+
+
+### PCM ASM reset latch and process-context XRUN notification
+
+The inactive-card recovery worker at
+fecde0476ded4231853bd74ce8525004a25419a2 passed Image
+(53182172206), Kbuild (53182172152) and DTB (53182172241).
+The techpack/audio and workflow paths require all three checks.
+
+Official Lenovo LineageOS kernel
+5ec6f5cefe75eb3983a8413cb63a2718f64f4c20,
+techpack/audio/asoc/msm-pcm-q6-v2.c RESET_EVENTS, advances the
+hardware position by a period, credits read/write buffers and reports
+period elapsed even though the ASM session was lost. The target's
+q6asm_callback invokes the application callback with its per-session
+spinlock held, then retires the APR handle and wakes its command waits.
+Do not take the ALSA stream lock or run a stop trigger synchronously
+from RESET_EVENTS. The new PCM latch preserves the actual position,
+clears the running flag and pending EOS and wakes read/write/EOS
+waiters using explicit reset predicates instead of fake buffer credits.
+It stays invalid for that ASM client; only a newly allocated PCM
+session can be used after recovery. Late data and RUN ACKs cannot
+revive the latched client or resubmit mmap buffers.
+
+Arm per-session work before issuing RUN, including reset before its ACK.
+Initialize it before registering the ASM callback; a reset before
+the first RUN never queues work on a partially opened runtime.
+The worker uses snd_pcm_stop_xrun in process context for the running
+substream (normal ALSA linked-stream semantics apply). The reset lock
+serializes enqueue against close; close clears the published substream
+and joins work before freeing buffers and the ASM client, outside
+the platform data mutex. ALSA's release path unlinks/drops the stream
+before invoking ASoC close. No automatic stream reopen/restart.
+The PCM pointer reports XRUN; prepare, hw_params, mmap, copy and
+restart reject already-reset clients, while STOP/SUSPEND/PAUSE_PUSH
+succeed locally without sending EOS/PAUSE to a dead ASM session.
+Close still releases the buffers, routing and client; it skips the
+remote CLOSE if reset was observed. This is the standard ASM PCM
+driver only, not a proof for compressed, noirq, voice, hostless,
+or other PCM implementations.
+
+The actual-source host test compiles the reset helpers, trigger,
+prepare and pointer with mocked ASM/ALSA APIs. It checks early reset,
+RUN and EOS races, sticky invalidation, deferred XRUN, unchanged
+position, cleanup and duplicate/late reset after close. Source-order
+checks cover callback suppression, wait predicates and close fences;
+they are not real concurrency tests. Both ARM64 workflows run it
+and check the XRUN/cancel dependencies of the PCM object.
+No full ALSA/DPCM concurrency or physical SSR test is possible yet;
+an already in-flight APR send can still race reset. q6asm allocation
+and APR handle/ACK lifetime, ADM routing events and the remaining
+stream variants need separate review before card activation.
+No DT, board hardware, Android repositories, blobs, boot image or
+flashing changes. Next inspect lower-layer ASM command/ACK retirement
+and unmap path, then keep the proposed card registration disabled
+until the remaining dependencies have been verified.

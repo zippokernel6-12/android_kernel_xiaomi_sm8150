@@ -10,6 +10,7 @@ on:
       - 'scripts/zippo/test_slim_claims.py'
       - 'scripts/zippo/test_afe_config.py'
       - 'scripts/zippo/test_tavil_rx.py'
+      - 'scripts/zippo/test_pcm_reset.py'
       - 'arch/arm64/boot/dts/**'
       - '.github/workflows/zippo-kbuild.yml'
       - 'drivers/input/fingerprint/**'
@@ -41,6 +42,8 @@ jobs:
         run: python3 scripts/zippo/test_afe_config.py
       - name: Test inactive Zippo Tavil RX, DAPM and clock unwind
         run: python3 scripts/zippo/test_tavil_rx.py
+      - name: Test PCM session reset and close fencing
+        run: python3 scripts/zippo/test_pcm_reset.py
       - name: Configure ARM64 kernel
         run: make O=out ARCH=arm64 LLVM=1 zippo_android_defconfig
       - name: Build Zippo DTB through Kbuild
@@ -68,6 +71,11 @@ jobs:
             echo "Unexpected machine-card LPASS vote dependency"
             exit 1
           fi
+          pcm_obj=out/techpack/audio/asoc/msm-pcm-q6-v2.o
+          test -s "$pcm_obj"
+          llvm-nm --undefined-only "$pcm_obj" > out/zippo-pcm-undefined.txt
+          grep -w snd_pcm_stop_xrun out/zippo-pcm-undefined.txt
+          grep -w cancel_work_sync out/zippo-pcm-undefined.txt
           link_obj=out/techpack/audio/asoc/zippo-tavil-links.o
           test -s "$link_obj"
           llvm-nm --defined-only "$link_obj" > out/zippo-tavil-links-defined.txt

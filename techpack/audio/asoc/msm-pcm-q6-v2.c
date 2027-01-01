@@ -137,12 +137,75 @@ static struct asm_softvolume_params soft_params = {0,0,0};
 
 struct msm_pcm_channel_map *chmap_pspd[MSM_FRONTEND_DAI_MM_SIZE][2];
 
+/*
+ * RESET_EVENTS is dispatched under the ASM session spinlock. Do not
+ * enter ALSA's stream lock or trigger DSP commands from that callback.
+ * reset_lock serializes publishing reset work with the close fence.
+ */
+static void msm_pcm_reset_work(struct work_struct *work)
+{
+	struct msm_audio *prtd = container_of(work, struct msm_audio, reset_work);
+	struct snd_pcm_substream *substream = READ_ONCE(prtd->substream);
+
+	if (substream && !READ_ONCE(prtd->closing))
+		snd_pcm_stop_xrun(substream);
+}
+
+static void msm_pcm_latch_reset(struct msm_audio *prtd)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&prtd->reset_lock, flags);
+	if (!READ_ONCE(prtd->reset_event)) {
+		WRITE_ONCE(prtd->reset_event, true);
+		atomic_set(&prtd->start, 0);
+		clear_bit(CMD_EOS, &prtd->cmd_pending);
+		if (prtd->reset_notify && !READ_ONCE(prtd->closing))
+			schedule_work(&prtd->reset_work);
+	}
+	spin_unlock_irqrestore(&prtd->reset_lock, flags);
+
+	wake_up(&the_locks.eos_wait);
+	wake_up(&the_locks.write_wait);
+	wake_up(&the_locks.read_wait);
+}
+
+/* No worker can be queued after this point, even by a late reset. */
+static void msm_pcm_reset_close(struct msm_audio *prtd)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&prtd->reset_lock, flags);
+	WRITE_ONCE(prtd->closing, true);
+	WRITE_ONCE(prtd->substream, NULL);
+	spin_unlock_irqrestore(&prtd->reset_lock, flags);
+	cancel_work_sync(&prtd->reset_work);
+}
+
+/* Arm notification before RUN, including reset before its ACK. */
+static int msm_pcm_reset_arm(struct msm_audio *prtd)
+{
+	unsigned long flags;
+	int ret = 0;
+
+	spin_lock_irqsave(&prtd->reset_lock, flags);
+	if (READ_ONCE(prtd->reset_event) || READ_ONCE(prtd->closing))
+		ret = -ENETRESET;
+	else
+		prtd->reset_notify = true;
+	spin_unlock_irqrestore(&prtd->reset_lock, flags);
+
+	return ret;
+}
+
 static void msm_pcm_route_event_handler(enum msm_pcm_routing_event event,
 					void *priv_data)
 {
 	struct msm_audio *prtd = priv_data;
 
-	WARN_ON(!prtd);
+	if (WARN_ON(!prtd) || READ_ONCE(prtd->reset_event) ||
+	    READ_ONCE(prtd->closing))
+		return;
 
 	pr_debug("%s: event %x\n", __func__, event);
 
@@ -361,6 +424,10 @@ static void event_handler(uint32_t opcode,
 		pr_err("%s: prtd is NULL in event_handler\n", __func__);
 		return;
 	}
+	/* A reset ASM session must ignore all subsequent data and ACKs. */
+	if (opcode != RESET_EVENTS &&
+	    (READ_ONCE(prtd->reset_event) || READ_ONCE(prtd->closing)))
+		return;
 	if (msm_pcm_event_opcode_requires_payload(opcode) && !payload) {
 		pr_err("%s: NULL payload for opcode 0x%x\n",
 		       __func__, opcode);
@@ -381,7 +448,7 @@ static void event_handler(uint32_t opcode,
 		wake_up(&the_locks.write_wait);
 		if (!atomic_read(&prtd->start))
 			break;
-		if (!prtd->mmap_flag || prtd->reset_event)
+		if (!prtd->mmap_flag || READ_ONCE(prtd->reset_event))
 			break;
 		if (q6asm_is_cpu_buf_avail_nolock(IN,
 				prtd->audio_client,
@@ -554,18 +621,7 @@ static void event_handler(uint32_t opcode,
 	break;
 	case RESET_EVENTS:
 		pr_debug("%s RESET_EVENTS\n", __func__);
-		substream = READ_ONCE(prtd->substream);
-		prtd->pcm_irq_pos += prtd->pcm_count;
-		atomic_inc(&prtd->out_count);
-		atomic_inc(&prtd->in_count);
-		prtd->reset_event = true;
-		if (substream && !READ_ONCE(prtd->closing)) {
-			if (atomic_read(&prtd->start))
-				snd_pcm_period_elapsed(substream);
-		}
-		wake_up(&the_locks.eos_wait);
-		wake_up(&the_locks.write_wait);
-		wake_up(&the_locks.read_wait);
+		msm_pcm_latch_reset(prtd);
 		break;
 	default:
 		pr_debug("Not Supported Event opcode[0x%x]\n", opcode);
@@ -969,6 +1025,27 @@ static int msm_pcm_capture_prepare(struct snd_pcm_substream *substream)
 	return ret;
 }
 
+static int msm_pcm_reset_trigger(struct msm_audio *prtd,
+				 int stream, int cmd)
+{
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_STOP:
+	case SNDRV_PCM_TRIGGER_SUSPEND:
+	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+		atomic_set(&prtd->start, 0);
+		clear_bit(CMD_EOS, &prtd->cmd_pending);
+		if (stream != SNDRV_PCM_STREAM_PLAYBACK)
+			prtd->enabled = STOPPED;
+		return 0;
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+		return -ENETRESET;
+	default:
+		return -EINVAL;
+	}
+}
+
 static int msm_pcm_trigger(struct snd_pcm_substream *substream, int cmd)
 {
 	int ret = 0;
@@ -976,10 +1053,17 @@ static int msm_pcm_trigger(struct snd_pcm_substream *substream, int cmd)
 	struct msm_audio *prtd = runtime->private_data;
 	static int first_time = 1;
 
+	/* Stop locally if the remote session no longer exists. */
+	if (READ_ONCE(prtd->reset_event))
+		return msm_pcm_reset_trigger(prtd, substream->stream, cmd);
+
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
 	case SNDRV_PCM_TRIGGER_RESUME:
 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+		ret = msm_pcm_reset_arm(prtd);
+		if (ret)
+			return ret;
 		if (first_time) {
 #ifdef CONFIG_MSM_BOOT_STATS
 			place_marker("K - Early chime");
@@ -1015,6 +1099,9 @@ static int msm_pcm_trigger(struct snd_pcm_substream *substream, int cmd)
 		break;
 	}
 
+	/* Reset may have raced a command already in flight. */
+	if (READ_ONCE(prtd->reset_event))
+		return msm_pcm_reset_trigger(prtd, substream->stream, cmd);
 	return ret;
 }
 
@@ -1051,8 +1138,10 @@ static int msm_pcm_open(struct snd_pcm_substream *substream)
 	if (prtd == NULL)
 		return -ENOMEM;
 
+	/* Initialize before registering a callback that can report reset. */
 	prtd->substream = substream;
-	prtd->closing = false;
+	spin_lock_init(&prtd->reset_lock);
+	INIT_WORK(&prtd->reset_work, msm_pcm_reset_work);
 	prtd->audio_client = q6asm_audio_client_alloc(
 				(app_cb)event_handler, prtd);
 	if (!prtd->audio_client) {
@@ -1123,7 +1212,6 @@ static int msm_pcm_open(struct snd_pcm_substream *substream)
 	prtd->enabled = IDLE;
 	prtd->dsp_cnt = 0;
 	prtd->set_channel_map = false;
-	prtd->reset_event = false;
 	runtime->private_data = prtd;
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
@@ -1157,14 +1245,15 @@ static int msm_pcm_playback_copy(struct snd_pcm_substream *substream, int a,
 				__func__, atomic_read(&prtd->out_count));
 
 	while ((fbytes > 0) && (retries < MAX_PB_COPY_RETRIES)) {
-		if (prtd->reset_event) {
+		if (READ_ONCE(prtd->reset_event)) {
 			pr_err("%s: In SSR return ENETRESET before wait\n",
 				__func__);
 			return -ENETRESET;
 		}
 
 		ret = wait_event_timeout(the_locks.write_wait,
-				(atomic_read(&prtd->out_count)),
+				READ_ONCE(prtd->reset_event) ||
+				atomic_read(&prtd->out_count),
 				msecs_to_jiffies(TIMEOUT_MS));
 		if (!ret) {
 			pr_err("%s: wait_event_timeout failed\n", __func__);
@@ -1173,7 +1262,7 @@ static int msm_pcm_playback_copy(struct snd_pcm_substream *substream, int a,
 		}
 		ret = 0;
 
-		if (prtd->reset_event) {
+		if (READ_ONCE(prtd->reset_event)) {
 			pr_err("%s: In SSR return ENETRESET after wait\n",
 				__func__);
 			return -ENETRESET;
@@ -1208,6 +1297,10 @@ static int msm_pcm_playback_copy(struct snd_pcm_substream *substream, int a,
 					__func__);
 				q6asm_cpu_buf_release(IN, prtd->audio_client);
 				goto fail;
+			}
+			if (READ_ONCE(prtd->reset_event)) {
+				q6asm_cpu_buf_release(IN, prtd->audio_client);
+				return -ENETRESET;
 			}
 			buf += xfer;
 			fbytes -= xfer;
@@ -1251,6 +1344,11 @@ static void msm_pcm_playback_wait_eos(struct snd_pcm_substream *substream)
 	    !test_bit(CMD_EOS, &prtd->cmd_pending))
 		return;
 
+	if (READ_ONCE(prtd->reset_event)) {
+		clear_bit(CMD_EOS, &prtd->cmd_pending);
+		return;
+	}
+
 	/* determine timeout length */
 	if (runtime->frame_bits == 0 || runtime->rate == 0) {
 		timeout = CMD_EOS_MIN_TIMEOUT_LENGTH;
@@ -1265,6 +1363,7 @@ static void msm_pcm_playback_wait_eos(struct snd_pcm_substream *substream)
 	pr_debug("%s: CMD_EOS timeout is %d\n", __func__, timeout);
 
 	if (!wait_event_timeout(the_locks.eos_wait,
+				READ_ONCE(prtd->reset_event) ||
 				!test_bit(CMD_EOS, &prtd->cmd_pending),
 				timeout)) {
 		pr_err("%s: CMD_EOS failed, cmd_pending 0x%lx\n",
@@ -1272,6 +1371,8 @@ static void msm_pcm_playback_wait_eos(struct snd_pcm_substream *substream)
 		/* don't wait for it again in close */
 		clear_bit(CMD_EOS, &prtd->cmd_pending);
 	}
+	if (READ_ONCE(prtd->reset_event))
+		clear_bit(CMD_EOS, &prtd->cmd_pending);
 }
 
 /*
@@ -1316,6 +1417,9 @@ static int msm_pcm_playback_close(struct snd_pcm_substream *substream)
 		return -EINVAL;
 	}
 
+	/* Normally already done in hw_free, see msm_pcm_hw_free(). */
+	msm_pcm_playback_wait_eos(substream);
+	msm_pcm_reset_close(prtd);
 	mutex_lock(&pdata->lock);
 	if (prtd->audio_client) {
 		dir = IN;
@@ -1328,11 +1432,8 @@ static int msm_pcm_playback_close(struct snd_pcm_substream *substream)
 			if (pdata->perf_mode == LOW_LATENCY_PCM_MODE)
 				apr_end_rx_rt(prtd->audio_client->apr);
 		}
-		/* normally already done in hw_free, see msm_pcm_hw_free() */
-		msm_pcm_playback_wait_eos(substream);
-		WRITE_ONCE(prtd->closing, true);
-		WRITE_ONCE(prtd->substream, NULL);
-		close_ret = q6asm_cmd(prtd->audio_client, CMD_CLOSE);
+		close_ret = READ_ONCE(prtd->reset_event) ? 0 :
+			q6asm_cmd(prtd->audio_client, CMD_CLOSE);
 		if (close_ret)
 			pr_err("%s: CMD_CLOSE failed: %d\n", __func__, close_ret);
 		q6asm_audio_client_buf_free_contiguous(dir,
@@ -1382,18 +1483,19 @@ static int msm_pcm_capture_copy(struct snd_pcm_substream *substream,
 	pr_debug("hw_ptr %d\n", (int)runtime->status->hw_ptr);
 	pr_debug("avail_min %d\n", (int)runtime->control->avail_min);
 
-	if (prtd->reset_event) {
+	if (READ_ONCE(prtd->reset_event)) {
 		pr_err("%s: In SSR return ENETRESET before wait\n", __func__);
 		return -ENETRESET;
 	}
 	ret = wait_event_timeout(the_locks.read_wait,
-			(atomic_read(&prtd->in_count)),
+			READ_ONCE(prtd->reset_event) ||
+			atomic_read(&prtd->in_count),
 			msecs_to_jiffies(TIMEOUT_MS));
 	if (!ret) {
 		pr_debug("%s: wait_event_timeout failed\n", __func__);
 		goto fail;
 	}
-	if (prtd->reset_event) {
+	if (READ_ONCE(prtd->reset_event)) {
 		pr_err("%s: In SSR return ENETRESET after wait\n", __func__);
 		return -ENETRESET;
 	}
@@ -1435,6 +1537,10 @@ static int msm_pcm_capture_copy(struct snd_pcm_substream *substream,
 			ret = -EFAULT;
 			q6asm_cpu_buf_release(OUT, prtd->audio_client);
 			goto fail;
+		}
+		if (READ_ONCE(prtd->reset_event)) {
+			q6asm_cpu_buf_release(OUT, prtd->audio_client);
+			return -ENETRESET;
 		}
 		fbytes -= xfer;
 		size -= xfer;
@@ -1484,11 +1590,11 @@ static int msm_pcm_capture_close(struct snd_pcm_substream *substream)
 		return -EINVAL;
 	}
 
+	msm_pcm_reset_close(prtd);
 	mutex_lock(&pdata->lock);
 	if (prtd->audio_client) {
-		WRITE_ONCE(prtd->closing, true);
-		WRITE_ONCE(prtd->substream, NULL);
-		close_ret = q6asm_cmd(prtd->audio_client, CMD_CLOSE);
+		close_ret = READ_ONCE(prtd->reset_event) ? 0 :
+			q6asm_cmd(prtd->audio_client, CMD_CLOSE);
 		if (close_ret)
 			pr_err("%s: CMD_CLOSE failed: %d\n", __func__, close_ret);
 		q6asm_audio_client_buf_free_contiguous(dir,
@@ -1530,13 +1636,19 @@ static int msm_pcm_close(struct snd_pcm_substream *substream)
 
 static int msm_pcm_prepare(struct snd_pcm_substream *substream)
 {
+	struct msm_audio *prtd = substream->runtime->private_data;
 	int ret = 0;
+
+	if (!prtd)
+		return -EINVAL;
+	if (READ_ONCE(prtd->reset_event))
+		return -ENETRESET;
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
 		ret = msm_pcm_playback_prepare(substream);
 	else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
 		ret = msm_pcm_capture_prepare(substream);
-	return ret;
+	return READ_ONCE(prtd->reset_event) ? -ENETRESET : ret;
 }
 
 static snd_pcm_uframes_t msm_pcm_pointer(struct snd_pcm_substream *substream)
@@ -1544,6 +1656,9 @@ static snd_pcm_uframes_t msm_pcm_pointer(struct snd_pcm_substream *substream)
 
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct msm_audio *prtd = runtime->private_data;
+
+	if (READ_ONCE(prtd->reset_event))
+		return SNDRV_PCM_POS_XRUN;
 
 	if (prtd->pcm_irq_pos >= prtd->pcm_size)
 		prtd->pcm_irq_pos = 0;
@@ -1561,6 +1676,9 @@ static int msm_pcm_mmap(struct snd_pcm_substream *substream,
 	struct audio_port_data *apd = ac->port;
 	struct audio_buffer *ab;
 	int dir = -1;
+
+	if (READ_ONCE(prtd->reset_event))
+		return -ENETRESET;
 
 	prtd->mmap_flag = 1;
 
@@ -1581,6 +1699,9 @@ static int msm_pcm_hw_params(struct snd_pcm_substream *substream,
 	struct snd_dma_buffer *dma_buf = &substream->dma_buffer;
 	struct audio_buffer *buf;
 	int dir, ret;
+
+	if (READ_ONCE(prtd->reset_event))
+		return -ENETRESET;
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
 		dir = IN;
@@ -1610,7 +1731,7 @@ static int msm_pcm_hw_params(struct snd_pcm_substream *substream,
 		return -ENOMEM;
 
 	snd_pcm_set_runtime_buffer(substream, &substream->dma_buffer);
-	return 0;
+	return READ_ONCE(prtd->reset_event) ? -ENETRESET : 0;
 }
 
 static int msm_pcm_ioctl(struct snd_pcm_substream *substream,
