@@ -11,6 +11,7 @@
 #include <linux/delay.h>
 #include <linux/rpmsg.h>
 #include <ipc/apr_tal.h>
+#include <dsp/zippo-afe-transport.h>
 #include <linux/of_device.h>
 
 enum apr_channel_state {
@@ -248,6 +249,9 @@ static int apr_tal_rpmsg_probe(struct rpmsg_device *rpdev)
 		apr_ch->handle = rpdev;
 		apr_ch->channel_state = APR_CH_CONNECTED;
 		dev_set_drvdata(&rpdev->dev, apr_ch);
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+		zippo_afe_apr_channel_event(true);
+#endif
 		wake_up(&apr_ch->wait);
 	} else if(strstr(dest, "mpss")) {
 		apr_ch =
@@ -274,6 +278,10 @@ static void apr_tal_rpmsg_remove(struct rpmsg_device *rpdev)
 		return;
 	}
 
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	if (apr_ch == &apr_svc_ch[APR_DL_SMD][APR_DEST_QDSP6][APR_CLIENT_AUDIO])
+		zippo_afe_apr_channel_event(false);
+#endif
 	dev_info(&rpdev->dev, "%s: Channel[%s] state[Down]\n",
 		 __func__, rpdev->id.name);
 	apr_ch->handle = NULL;

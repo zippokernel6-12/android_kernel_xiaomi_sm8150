@@ -16,6 +16,7 @@
 #include <dsp/apr_audio-v2.h>
 #include <dsp/audio_cal_utils.h>
 #include <dsp/q6afe-v2.h>
+#include <dsp/zippo-afe-transport.h>
 #include <dsp/q6audio-v2.h>
 #include <dsp/q6common.h>
 #include <dsp/q6core.h>
@@ -393,6 +394,90 @@ static unsigned int zippo_afe_resets;
 static bool zippo_afe_live;
 static bool zippo_afe_tavil_valid;
 
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+/* The APR notification and RPMSG endpoint are distinct readiness gates. */
+static bool zippo_afe_apr_online;
+static bool zippo_afe_apr_channel;
+static unsigned int zippo_afe_apr_pending;
+static bool zippo_afe_apr_failed;
+
+static void zippo_afe_apr_invalidate_locked(void)
+{
+	zippo_afe_epoch++;
+	afe_configured_cmd = 0;
+	zippo_afe_tavil_valid = false;
+}
+
+/*
+ * Called by the existing ADSP notification path, not a second notifier.
+ * DOWN fences even the gap between individual APR service callbacks.
+ * UP is necessary but does not imply AVS or RPMSG readiness.
+ */
+void zippo_afe_apr_event(bool up)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	zippo_afe_apr_online = up;
+	if (!up)
+		zippo_afe_apr_invalidate_locked();
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+}
+
+void zippo_afe_apr_channel_event(bool up)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	zippo_afe_apr_channel = up;
+	if (!up) {
+		/* A replacement endpoint alone is not proof of APR recovery. */
+		zippo_afe_apr_online = false;
+		zippo_afe_apr_invalidate_locked();
+	}
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+}
+
+/*
+ * apr_reset() queues deregistration after dispatch_event returns.
+ * Never wait for that work under an APR callback or the AFE submit lock.
+ * A lost/failed retirement cannot be repaired by an UP notification.
+ */
+void zippo_afe_apr_reset_work_begin(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	zippo_afe_apr_pending++;
+	zippo_afe_apr_invalidate_locked();
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+}
+
+void zippo_afe_apr_reset_work_end(bool ok)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&zippo_afe_config_lock, flags);
+	if (zippo_afe_apr_pending)
+		zippo_afe_apr_pending--;
+	else
+		ok = false;
+	if (!ok)
+		zippo_afe_apr_failed = true;
+	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
+}
+#endif
+
+static bool zippo_afe_available_locked(void)
+{
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	if (!zippo_afe_apr_online || !zippo_afe_apr_channel ||
+	    zippo_afe_apr_pending || zippo_afe_apr_failed)
+		return false;
+#endif
+	return zippo_afe_live && !zippo_afe_resets;
+}
+
 #define ZIPPO_AFE_TAVIL_MASK (BIT(AFE_CDC_REGISTERS_CONFIG) | \
 			     BIT(AFE_CDC_REGISTER_PAGE_CONFIG) | \
 			     BIT(AFE_SLIMBUS_SLAVE_CONFIG) | BIT(AFE_AANC_VERSION))
@@ -437,7 +522,7 @@ static int zippo_afe_begin_config(unsigned long mask, u64 *epoch,
 	int ret = 0;
 
 	spin_lock_irqsave(&zippo_afe_config_lock, flags);
-	if (!zippo_afe_live || zippo_afe_resets) {
+	if (!zippo_afe_available_locked()) {
 		ret = -ENETRESET;
 	} else if (expected && *expected != zippo_afe_epoch) {
 		ret = -ESTALE;
@@ -463,7 +548,7 @@ static bool zippo_afe_epoch_valid(u64 epoch)
 	bool valid;
 
 	spin_lock_irqsave(&zippo_afe_config_lock, flags);
-	valid = zippo_afe_live && !zippo_afe_resets &&
+	valid = zippo_afe_available_locked() &&
 		epoch == zippo_afe_epoch;
 	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
 	return valid;
@@ -476,7 +561,7 @@ static int zippo_afe_finish_config(unsigned long mask, u64 epoch,
 	unsigned long flags;
 
 	spin_lock_irqsave(&zippo_afe_config_lock, flags);
-	if (!zippo_afe_live || zippo_afe_resets || epoch != zippo_afe_epoch) {
+	if (!zippo_afe_available_locked() || epoch != zippo_afe_epoch) {
 		if (!ret)
 			ret = -ENETRESET;
 	} else if (!ret) {
@@ -4604,7 +4689,7 @@ int zippo_afe_capture_recovery_epoch(u64 *epoch)
 	if (!epoch)
 		return -EINVAL;
 	spin_lock_irqsave(&zippo_afe_config_lock, flags);
-	if (!zippo_afe_live || zippo_afe_resets)
+	if (!zippo_afe_available_locked())
 		ret = -ENETRESET;
 	else if (zippo_afe_tavil_valid)
 		ret = -EALREADY;
@@ -4626,7 +4711,7 @@ bool zippo_afe_tavil_configured_in_epoch(u64 epoch)
 	bool valid;
 
 	spin_lock_irqsave(&zippo_afe_config_lock, flags);
-	valid = zippo_afe_live && !zippo_afe_resets &&
+	valid = zippo_afe_available_locked() &&
 		epoch == zippo_afe_epoch && zippo_afe_tavil_valid &&
 		(afe_configured_cmd & ZIPPO_AFE_TAVIL_MASK) == ZIPPO_AFE_TAVIL_MASK;
 	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
@@ -4639,7 +4724,7 @@ bool zippo_afe_tavil_is_configured(void)
 	bool valid;
 
 	spin_lock_irqsave(&zippo_afe_config_lock, flags);
-	valid = zippo_afe_live && !zippo_afe_resets && zippo_afe_tavil_valid &&
+	valid = zippo_afe_available_locked() && zippo_afe_tavil_valid &&
 		(afe_configured_cmd & ZIPPO_AFE_TAVIL_MASK) == ZIPPO_AFE_TAVIL_MASK;
 	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
 	return valid;
@@ -4676,7 +4761,7 @@ bool afe_has_config(enum afe_config_type config)
 	if ((unsigned int)config >= AFE_MAX_CONFIG_TYPES)
 		return false;
 	spin_lock_irqsave(&zippo_afe_config_lock, flags);
-	valid = zippo_afe_live && !zippo_afe_resets &&
+	valid = zippo_afe_available_locked() &&
 		!!(afe_configured_cmd & BIT(config));
 	spin_unlock_irqrestore(&zippo_afe_config_lock, flags);
 	return valid;

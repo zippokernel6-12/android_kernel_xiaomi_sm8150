@@ -1838,3 +1838,66 @@ Next: validate suitable SSR event source, card lifetime and
 quiescence, followed by separate physical reset/rebind handling.
 No card registration, DT status changes, Android changes,
 vendor blobs, hardware tests, boot image or flashing.
+
+### APR transport event and retirement fences for inactive recovery
+
+The generation-scoped Tavil recovery at
+189b03bd955115bd94653bdb6a1d517bc4251dad passed Image #50
+(53146970662), Kbuild #44 (53146970674) and DTB #64 (53146970676).
+The Zippo transport config builds APRv2/RPMSG, SSR and the
+legacy audio_notifier, but not PDR or SND_EVENT. In the actual
+6.12 SM8150 PAS driver, the ADSP SSR name is lpass; the audio
+compatibility shim maps adsp to lpass. Existing SSR callbacks
+deliver legacy DOWN on AFTER_SHUTDOWN and UP on AFTER_POWERUP.
+The APR ADSP DOWN path dispatches service reset callbacks
+synchronously under per-service mutexes; each apr_reset queues
+a separate asynchronous deregistration. Therefore an AFE epoch
+captured between callbacks or immediately on UP was not enough.
+
+Under ZIPPO_AUDIO_MACHINE_LINKS, fence the AFE state at the
+existing raw ADSP BEFORE_SHUTDOWN callback, again before APR
+DOWN dispatch, and at APR removal. Use the existing ADSP UP
+path only, after APR sets its loaded state; do not infer UP
+from the loader, a modem event, or a new RPMSG endpoint. The
+ADSP apr_audio_svc RPMSG probe/remove publish a separate cached
+channel gate. Loss invalidates the batch and closes ADSP UP;
+a new channel alone cannot reopen it. The next reported ADSP
+UP plus a channel are necessary, not proof of AVS readiness.
+
+Track queued ADSP APR reset deregistrations from before their
+allocation through return from apr_deregister. While any are
+pending, deny config submission, validity and ticket capture
+under the same AFE spinlock; invalidate tickets at work begin.
+A missing queue, allocation failure, or failed deregistration
+permanently fences this boot rather than pretending retirement
+succeeded on a subsequent UP. The worker does not call the
+card and neither notification path waits for the worker or
+takes the AFE submit mutex. The existing per-service reset
+depth, epoch checks and real CORE readiness query still apply.
+Non-Zippo and non-machine-link profiles retain the prior
+bookkeeping; modem notifications and retirement do not change
+this ADSP gate. This is intentionally conservative: loss of
+an endpoint without a following UP, or a persistent failed
+retirement, requires investigation rather than automatic replay.
+
+Expanded scripts/zippo/test_afe_config.py compiles the actual
+AFE bookkeeping, APR UP/DOWN and reset-work integration,
+ADSP RPMSG probe/remove and raw ADSP notifier callback against
+host mocks. Test initial gates in either order, modem isolation,
+early DOWN before dispatch, inter-service gap, UP with pending
+workers, channel loss/reprobe without UP, stale tickets,
+missing workqueue/allocation/deregistration failures and retry
+after successful retirement. Local source regression, workflow
+YAML/Bash and patch whitespace checks passed. Both ARM64
+workflows verify the actual APR, RPMSG and raw notifier symbol
+dependencies. ARM64 compile/link remains CI-only.
+
+The gates do not establish physical channel health, guarantee
+complete service deregistration or solve late ACK/handle
+lifetime and concurrent APR/RPMSG removal. No new notifier
+registration, card pointer, card recovery worker, online
+notification or stream restart. A future card still needs
+lifetime-safe work cancellation, quiescence and separate
+physical codec reset/rebind handling. No card registration,
+DT changes, Android changes, vendor blobs, hardware tests,
+boot image or flashing.

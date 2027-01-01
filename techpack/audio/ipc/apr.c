@@ -29,6 +29,7 @@
 #include <soc/snd_event.h>
 #include <dsp/apr_audio-v2.h>
 #include <dsp/audio_notifier.h>
+#include <dsp/zippo-afe-transport.h>
 #include <ipc/apr.h>
 #include <ipc/apr_tal.h>
 
@@ -51,6 +52,9 @@ static void apr_reset_deregister(struct work_struct *work);
 static void dispatch_event(unsigned long code, uint16_t proc);
 struct apr_reset_work {
 	void *handle;
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	bool zippo_tracked;
+#endif
 	struct work_struct work;
 };
 
@@ -296,6 +300,9 @@ static const struct snd_event_ops apr_ssr_ops = {
 static void apr_adsp_down(unsigned long opcode)
 {
 	pr_info("%s: Q6 is Down\n", __func__);
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	zippo_afe_apr_event(false);
+#endif
 	snd_event_notify(apr_priv->dev, SND_EVENT_DOWN);
 	apr_set_q6_state(APR_SUBSYS_DOWN);
 	dispatch_event(opcode, APR_DEST_QDSP6);
@@ -317,6 +324,9 @@ static void apr_adsp_up(void)
 	pr_info("%s: Q6 is Up\n", __func__);
 	place_marker("M - ADSP Ready");
 	apr_set_q6_state(APR_SUBSYS_LOADED);
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	zippo_afe_apr_event(true);
+#endif
 
 	spin_lock(&apr_priv->apr_lock);
 	if (apr_priv->is_initial_boot)
@@ -822,7 +832,12 @@ static void apr_reset_deregister(struct work_struct *work)
 
 	handle = apr_reset->handle;
 	pr_debug("%s:handle[%pK]\n", __func__, handle);
-	apr_deregister(handle);
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	if (apr_reset->zippo_tracked)
+		zippo_afe_apr_reset_work_end(!apr_deregister(handle));
+	else
+#endif
+		apr_deregister(handle);
 	kfree(apr_reset);
 }
 
@@ -1009,14 +1024,23 @@ EXPORT_SYMBOL(apr_deregister);
 void apr_reset(void *handle)
 {
 	struct apr_reset_work *apr_reset_worker = NULL;
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	struct apr_svc *svc = handle;
+	bool tracked;
+#endif
 
 	if (!handle)
 		return;
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	tracked = READ_ONCE(svc->dest_id) == APR_DEST_QDSP6;
+	if (tracked)
+		zippo_afe_apr_reset_work_begin();
+#endif
 	pr_debug("%s: handle[%pK]\n", __func__, handle);
 
 	if (apr_reset_workqueue == NULL) {
 		pr_err("%s: apr_reset_workqueue is NULL\n", __func__);
-		return;
+		goto failed;
 	}
 
 	apr_reset_worker = kzalloc(sizeof(struct apr_reset_work),
@@ -1024,12 +1048,23 @@ void apr_reset(void *handle)
 
 	if (apr_reset_worker == NULL) {
 		pr_err("%s: mem failure\n", __func__);
-		return;
+		goto failed;
 	}
 
 	apr_reset_worker->handle = handle;
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	apr_reset_worker->zippo_tracked = tracked;
+#endif
 	INIT_WORK(&apr_reset_worker->work, apr_reset_deregister);
 	queue_work(apr_reset_workqueue, &apr_reset_worker->work);
+	return;
+
+failed:
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	if (tracked)
+		zippo_afe_apr_reset_work_end(false);
+#endif
+	return;
 }
 EXPORT_SYMBOL(apr_reset);
 
@@ -1259,6 +1294,9 @@ static int apr_probe(struct platform_device *pdev)
 
 static int apr_remove_int(struct platform_device *pdev)
 {
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	zippo_afe_apr_event(false);
+#endif
 	snd_event_client_deregister(&pdev->dev);
 	apr_cleanup();
 	apr_tal_exit();

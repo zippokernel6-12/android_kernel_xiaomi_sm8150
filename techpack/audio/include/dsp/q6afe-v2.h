@@ -597,7 +597,7 @@ struct zippo_afe_tavil_config {
 	struct afe_param_id_cdc_aanc_version *aanc;
 };
 int zippo_afe_apply_tavil_config(const struct zippo_afe_tavil_config *cfg);
-/* Recovery must use a ticket captured after this reset's callbacks end. */
+/* Ticket requires ADSP UP, RPMSG and retired APR reset work in Zippo. */
 int zippo_afe_capture_recovery_epoch(u64 *epoch);
 int zippo_afe_reapply_tavil_config(const struct zippo_afe_tavil_config *cfg,
 				   u64 epoch);

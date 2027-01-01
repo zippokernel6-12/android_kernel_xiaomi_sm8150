@@ -8,6 +8,7 @@
 #include <soc/qcom/subsystem_notif.h>
 #include <soc/qcom/service-notifier.h>
 #include <dsp/audio_notifier.h>
+#include <dsp/zippo-afe-transport.h>
 #include "audio_ssr.h"
 #include "audio_pdr.h"
 
@@ -481,6 +482,11 @@ static int audio_notifier_pdr_adsp_cb(struct notifier_block *this,
 static int audio_notifier_ssr_adsp_cb(struct notifier_block *this,
 				     unsigned long opcode, void *data)
 {
+#ifdef CONFIG_ZIPPO_AUDIO_MACHINE_LINKS
+	/* Legacy clients receive DOWN at AFTER_SHUTDOWN. Fence earlier. */
+	if (opcode == SUBSYS_BEFORE_SHUTDOWN)
+		zippo_afe_apr_event(false);
+#endif
 	return audio_notifier_service_cb(opcode,
 					AUDIO_NOTIFIER_SSR_SERVICE,
 					AUDIO_NOTIFIER_ADSP_DOMAIN);
