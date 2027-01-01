@@ -2140,3 +2140,33 @@ in-flight sends, shared mmap APR reference ownership across restart,
 session ID reuse and late responses to a different client, and the
 separate non-contiguous unmap path. The mock tests do not exercise
 real IRQ concurrency. Card registration and DT remain unchanged.
+
+### ASM region mapping and multi-buffer teardown
+
+Commit 0c86c969c4f1f557539105a0ce831051d74183da passed Image
+53192467480, Kbuild 53192467520 and DTB 53192467574. The existing
+Image and Kbuild filters include techpack/audio and test_pcm_reset.py.
+DTB is unfiltered for this branch.
+
+The Lenovo LineageOS kernel at 5ec6f5cefe75eb3983a8413cb63a2718f64f4c20
+uses the first buffer address and a shared completion flag in
+q6asm_memory_unmap_regions. Clear the previous success indication
+before issuing a region unmap. Observe session reset before submission
+and when waking, including when the remote mapping port is gone.
+Retire local mapping metadata on missing transport. A confirmed reset
+still allows the caller to release DMA buffers. Missing transport
+alone does not authorize DMA release.
+
+Mapping now exits on reset or DSP error even without a returned
+handle. Only publish period nodes on successful completion. The
+contiguous free path also reinitializes the port list after unmap
+because all period nodes share the first node's allocation.
+
+The PCM host test compiles both region functions and contiguous
+buffer free. It covers two-period teardown, failed map, timeout,
+reset while mapping, reset before and during region unmap, stale
+success and normal completion. Local runs passed with warnings as
+errors and with ASan/UBSan (LeakSanitizer unavailable under ptrace).
+These mocks cannot validate APR handle lifetime, real IRQ races or
+reuse of session IDs. Shared mapping port ownership across DSP
+restart remains open. No card registration or DT changes.

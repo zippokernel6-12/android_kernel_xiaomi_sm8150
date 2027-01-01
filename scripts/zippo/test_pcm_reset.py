@@ -210,13 +210,14 @@ asm = (ROOT / "techpack/audio/dsp/q6asm.c").read_text()
 
 
 def function(signature):
-    start = asm.index(signature)
+    start = asm.rindex(signature)
     return asm[start:asm.index("\n}", start) + 2] + "\n"
 
 
 mock = r"""
 #include <assert.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <errno.h>
@@ -246,13 +247,20 @@ struct list_head { struct list_head *next, *prev; };
 #define list_entry(p,t,m) ((t *)(p))
 #define list_del(p) do { (p)->prev->next=(p)->next; (p)->next->prev=(p)->prev; } while (0)
 struct asm_buffer_node { struct list_head list; phys_addr_t buf_phys_addr; unsigned mmap_hdl; };
+struct audio_buffer { phys_addr_t phys; void *data, *dma_buf; };
+struct audio_port_data {
+    struct list_head mem_map_handle;
+    int lock, dsp_lock, max_buf_cnt;
+    unsigned tmp_hdl;
+    struct audio_buffer *buf;
+};
 struct audio_client {
     int session, cmd_wait, time_wait, mem_wait, time_flag, reset, cmd_lock;
     int cmd_state, cmd_state_pp, mem_state, unmap_cb_success;
     unsigned path_delay, io_mode, perf_mode, stream_id;
     app_cb cb;
     void *priv, *fptr_cache_ops, *mmap_apr;
-    struct { struct list_head mem_map_handle; int lock, dsp_lock; } port[2];
+    struct audio_port_data port[2];
 };
 static struct { int session_lock; struct audio_client *ac; } session[2];
 static int session_lock, mode, topology, retired, sends;
@@ -283,13 +291,43 @@ static void q6asm_session_free(struct audio_client *ac)
 }
 struct avs_cmd_shared_mem_unmap_regions { struct { unsigned opcode; } hdr; unsigned mem_map_handle; };
 #define ASM_CMD_SHARED_MEM_UNMAP_REGIONS 42
-#define q6asm_add_mmaphdr(...) ((void)0)
+#define q6asm_add_mmaphdr(ac,h,size,dir) ((void)(size))
+#define READ_ONCE(v) (v)
+#define PAGE_ALIGN(v) (((v)+4095U)&~4095U)
+#define lower_32_bits(v) ((uint32_t)(v))
+#define msm_audio_populate_upper_32_bits(v) 0
+#define ADSP_MEMORY_MAP_SHMEM8_4K_POOL 1
+#define ASM_CMD_SHARED_MEM_MAP_REGIONS 41
+#define msm_audio_ion_free(p) ((void)(p))
+typedef unsigned char u8;
+struct avs_cmd_shared_mem_map_regions {
+    struct { unsigned opcode; } hdr;
+    unsigned mem_pool_id, num_regions, property_flag;
+};
+struct avs_shared_map_region_payload { unsigned shm_addr_lsw, shm_addr_msw, mem_size_bytes; };
+static void list_add_tail(struct list_head *node, struct list_head *head)
+{
+    node->prev=head->prev;
+    node->next=head;
+    head->prev->next=node;
+    head->prev=node;
+}
 #define adsp_err_get_lnx_err_code(x) (-EINVAL)
 #define wait_event_timeout(q,cond,t) (!!(cond))
 static int apr_send_pkt(void *handle, uint32_t *data)
 {
     struct audio_client *ac = handle;
-    assert(data && !ac->reset && !ac->unmap_cb_success);
+    assert(data && !ac->reset);
+    if (*data == ASM_CMD_SHARED_MEM_MAP_REGIONS) {
+        if (mode == 8) ac->reset=1;
+        else if (mode == 9) ac->mem_state=2;
+        else if (mode != 10) {
+            ac->mem_state=0;
+            ac->port[0].tmp_hdl=77;
+        }
+        return 0;
+    }
+    assert(!ac->unmap_cb_success);
     ++sends;
     if (mode == 4) ac->reset = 1;
     else {
@@ -326,7 +364,44 @@ int main(void)
         q6asm_session_free(ac);
     }
     assert(sends==3);
-    puts("ASM registration and unmap regression: passed");
+    for (mode=8; mode<=15; ++mode) {
+        struct audio_client *ac=q6asm_audio_client_alloc(NULL, NULL);
+        assert(ac);
+        ac->cmd_lock=0;
+        ac->mmap_apr=this_mmap.apr=ac;
+        struct audio_port_data *port=&ac->port[0];
+        port->buf=calloc(2,sizeof(*port->buf));
+        port->max_buf_cnt=2;
+        port->buf[0].phys=123;
+        port->buf[1].phys=4219;
+        struct list_head *head=&port->mem_map_handle;
+        int rc=q6asm_memory_map_regions(ac,0,4096,2,mode==12);
+        assert(rc==(mode==8 ? -ENETRESET : mode==9 ? -EINVAL :
+                    mode==10 ? -ETIMEDOUT : 0));
+        if (!rc) {
+            assert(head->next!=head && head->next!=head->prev);
+            ac->unmap_cb_success=1;
+            if (mode==12) {
+                assert(!q6asm_audio_client_buf_free_contiguous(0,ac));
+                assert(!port->buf);
+            } else {
+                int scenario=mode;
+                ac->reset=scenario==11;
+                if (ac->reset) ac->mmap_apr=NULL;
+                if (scenario==13) mode=4;
+                if (scenario==14) mode=5;
+                int result=q6asm_memory_unmap_regions(ac,0);
+                assert(result==(scenario==15 ? 0 : scenario==14 ? -EINVAL : -ENETRESET));
+                mode=scenario;
+                INIT_LIST_HEAD(head);
+            }
+        }
+        assert(head->next==head && head->prev==head && !ac->cmd_lock);
+        free(port->buf);
+        q6asm_session_free(ac);
+    }
+    assert(sends==7);
+    puts("ASM registration, region map and unmap regression: passed");
     return 0;
 }
 """
@@ -335,7 +410,10 @@ with tempfile.TemporaryDirectory() as tmp:
     exe = path.with_suffix("")
     path.write_text(mock + function("static int q6asm_session_alloc(")
                     + function("struct audio_client *q6asm_audio_client_alloc(")
-                    + function("int q6asm_memory_unmap(") + check)
+                    + function("int q6asm_memory_unmap(")
+                    + function("static int q6asm_memory_map_regions(")
+                    + function("static int q6asm_memory_unmap_regions(")
+                    + function("int q6asm_audio_client_buf_free_contiguous(") + check)
     subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                     str(path), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
