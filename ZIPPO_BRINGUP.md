@@ -2203,3 +2203,32 @@ and UBSan with leak detection disabled. AFE/CORE/APR tests passed.
 Real callback concurrency, stale replies after session ID reuse,
 numbered callback removal and in-flight APR sends still need review.
 No card registration, DT or Android changes, boot image or flashing.
+
+### Correlate numbered ASM memory replies across session reuse
+
+Commit 0fc84b84a76427cabf4b859d57c6aab6062592ac passed Image
+53259098849, Kbuild 53259098847 and DTB 53259098925. Both filtered
+builds cover techpack/audio and test_pcm_reset.py. DTB runs on push.
+
+In Lenovo LineageOS sm8150 kernel 5ec6f5cefe75eb3983a8413cb63a2718f64f4c20,
+q6asm_add_mmaphdr sets the unused stream and buffer bytes to zero.
+Reuse those bytes for a nonzero 16-bit sequence on numbered memory
+requests. Keep the counter in the session slot across opens. Preserve
+session and direction. The active client records the exact token and
+operation under the same session lock used by the shared callback.
+Only one numbered mapping transaction may be outstanding per client.
+Retire the expectation on send failure, timeout, reset or completion.
+A basic map success alone lacks the mapping handle. Wait for the
+matching map response or a matching error. Require a full basic
+status for unmap. The lock is released before APR send and wait.
+
+The extended actual-source host test checks session reuse, byte carry,
+wrap past zero, duplicate replies, missing payload, short status,
+wrong command and a basic map ACK before the handle. PCM, ASM mapping
+and ownership tests passed normally and with ASan/UBSan (leak detection
+disabled). The sequence repeats after 65535 requests per session.
+Firmware echo of both bytes still requires device verification.
+This only correlates numbered memory operations on the shared port.
+Session zero, topology commands, audio data notifications, numbered
+port teardown and physical reset concurrency need independent checks.
+No card registration, DT, Android, boot image or flashing changes.

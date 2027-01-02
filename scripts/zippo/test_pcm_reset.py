@@ -257,12 +257,13 @@ struct audio_port_data {
 struct audio_client {
     int session, cmd_wait, time_wait, mem_wait, time_flag, reset, cmd_lock;
     int cmd_state, cmd_state_pp, mem_state, unmap_cb_success;
+    unsigned mmap_token, mmap_opcode;
     unsigned path_delay, io_mode, perf_mode, stream_id;
     app_cb cb;
     void *priv, *fptr_cache_ops, *mmap_apr;
     struct audio_port_data port[2];
 };
-static struct { int session_lock; struct audio_client *ac; } session[2];
+static struct { int session_lock; struct audio_client *ac; uint16_t mmap_sequence; } session[2];
 static int session_lock, mode, topology, retired, sends;
 static struct { void *apr; } this_mmap;
 static int q6asm_session_register(struct audio_client *ac)
@@ -289,9 +290,20 @@ static void q6asm_session_free(struct audio_client *ac)
     session[1].ac = NULL;
     free(ac);
 }
-struct avs_cmd_shared_mem_unmap_regions { struct { unsigned opcode; } hdr; unsigned mem_map_handle; };
+typedef uint16_t u16;
+typedef uint32_t u32;
+union asm_token_struct {
+    struct { uint8_t stream_id, session_id, buf_index, flags; } _token;
+    u32 token;
+};
+struct apr_hdr { unsigned opcode, token; };
+#define WRITE_ONCE(v,x) ((v)=(x))
+#define APR_BASIC_RSP_RESULT 43
+#define ASM_CMDRSP_SHARED_MEM_MAP_REGIONS 44
+#define ASM_CMD_ADD_TOPOLOGIES 45
+struct avs_cmd_shared_mem_unmap_regions { struct apr_hdr hdr; unsigned mem_map_handle; };
 #define ASM_CMD_SHARED_MEM_UNMAP_REGIONS 42
-#define q6asm_add_mmaphdr(ac,h,size,dir) ((void)(size))
+#define q6asm_add_mmaphdr(ac,h,size,dir) do { (void)(size); (h)->token=((ac)->session<<8); } while (0)
 #define READ_ONCE(v) (v)
 #define PAGE_ALIGN(v) (((v)+4095U)&~4095U)
 #define lower_32_bits(v) ((uint32_t)(v))
@@ -301,7 +313,7 @@ struct avs_cmd_shared_mem_unmap_regions { struct { unsigned opcode; } hdr; unsig
 #define msm_audio_ion_free(p) ((void)(p))
 typedef unsigned char u8;
 struct avs_cmd_shared_mem_map_regions {
-    struct { unsigned opcode; } hdr;
+    struct apr_hdr hdr;
     unsigned mem_pool_id, num_regions, property_flag;
 };
 struct avs_shared_map_region_payload { unsigned shm_addr_lsw, shm_addr_msw, mem_size_bytes; };
@@ -401,6 +413,29 @@ int main(void)
         q6asm_session_free(ac);
     }
     assert(sends==7);
+    struct audio_client first={.session=1}, second={.session=1};
+    struct apr_hdr hdr={ASM_CMD_SHARED_MEM_MAP_REGIONS,0x01000100};
+    u32 reply[2]={ASM_CMD_SHARED_MEM_MAP_REGIONS,0};
+    session[1].mmap_sequence=254;
+    q6asm_mmap_arm(&first,&hdr);
+    u32 old=hdr.token;
+    q6asm_mmap_arm(&second,&hdr);
+    assert(old!=hdr.token && hdr.token==0x01010100);
+    assert(!q6asm_mmap_accept(&second,old,ASM_CMDRSP_SHARED_MEM_MAP_REGIONS,reply,4));
+    assert(!q6asm_mmap_accept(&second,hdr.token,APR_BASIC_RSP_RESULT,reply,8));
+    assert(!q6asm_mmap_accept(&second,hdr.token,APR_BASIC_RSP_RESULT,reply,4));
+    assert(!q6asm_mmap_accept(&second,hdr.token,ASM_CMDRSP_SHARED_MEM_MAP_REGIONS,NULL,4));
+    assert(q6asm_mmap_accept(&second,hdr.token,ASM_CMDRSP_SHARED_MEM_MAP_REGIONS,reply,4));
+    assert(!q6asm_mmap_accept(&second,hdr.token,ASM_CMDRSP_SHARED_MEM_MAP_REGIONS,reply,4));
+    hdr.opcode=ASM_CMD_SHARED_MEM_UNMAP_REGIONS;
+    session[1].mmap_sequence=65535;
+    q6asm_mmap_arm(&second,&hdr);
+    assert(hdr.token==0x01000101);
+    reply[1]=7;
+    assert(!q6asm_mmap_accept(&second,hdr.token,APR_BASIC_RSP_RESULT,reply,8));
+    reply[0]=hdr.opcode;
+    assert(q6asm_mmap_accept(&second,hdr.token,APR_BASIC_RSP_RESULT,reply,8));
+    assert(!q6asm_mmap_accept(&second,hdr.token,APR_BASIC_RSP_RESULT,reply,8));
     puts("ASM registration, region map and unmap regression: passed");
     return 0;
 }
@@ -408,7 +443,10 @@ int main(void)
 with tempfile.TemporaryDirectory() as tmp:
     path = pathlib.Path(tmp) / "asm.c"
     exe = path.with_suffix("")
-    path.write_text(mock + function("static int q6asm_session_alloc(")
+    path.write_text(mock + function("static void q6asm_mmap_arm(")
+                    + function("static bool q6asm_mmap_accept(")
+                    + function("static int q6asm_mmap_xfer(")
+                    + function("static int q6asm_session_alloc(")
                     + function("struct audio_client *q6asm_audio_client_alloc(")
                     + function("int q6asm_memory_unmap(")
                     + function("static int q6asm_memory_map_regions(")

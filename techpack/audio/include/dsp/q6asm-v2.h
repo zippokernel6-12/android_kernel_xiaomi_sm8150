@@ -224,6 +224,8 @@ struct audio_client {
 	atomic_t	       time_flag;
 	atomic_t	       nowait_cmd_cnt;
 	atomic_t               mem_state;
+	u32                    mmap_token;
+	u32                    mmap_opcode;
 	void		       *priv;
 	uint32_t               io_mode;
 	struct dsp_timestamp   dsp_ts;

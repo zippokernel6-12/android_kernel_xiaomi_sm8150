@@ -107,6 +107,7 @@ static DEFINE_MUTEX(asm_mmap_mutex);
 static DEFINE_SPINLOCK(asm_mmap_lock);
 
 struct audio_session {
+	u16 mmap_sequence;
 	struct audio_client *ac;
 	spinlock_t session_lock;
 	struct mutex mutex_lock_per_session;
@@ -1864,6 +1865,58 @@ fail:
 }
 EXPORT_SYMBOL(q6asm_audio_client_buf_alloc_contiguous);
 
+/* Numbered clients share a reply port. Keep the sequence across opens.
+ * The stream and buffer bytes are unused for these memory commands.
+ * The caller holds the session lock, also held by the service callback.
+ */
+static void q6asm_mmap_arm(struct audio_client *ac, struct apr_hdr *hdr)
+{
+	union asm_token_struct tag = { .token = hdr->token };
+	u16 seq = ++session[ac->session].mmap_sequence;
+
+	if (!seq)
+		seq = ++session[ac->session].mmap_sequence;
+	tag._token.stream_id = seq & 0xff;
+	tag._token.buf_index = seq >> 8;
+	hdr->token = tag.token;
+	ac->mmap_token = tag.token;
+	ac->mmap_opcode = hdr->opcode;
+}
+
+static bool q6asm_mmap_accept(struct audio_client *ac, u32 token, u32 opcode,
+			      const u32 *payload, u32 size)
+{
+	u32 cmd;
+
+	if (opcode == APR_BASIC_RSP_RESULT) {
+		if (!payload || size < 2 * sizeof(*payload))
+			return false;
+		cmd = payload[0];
+		if (cmd == ASM_CMD_ADD_TOPOLOGIES)
+			return !ac->mmap_opcode;
+		if (cmd != ASM_CMD_SHARED_MEM_MAP_REGIONS &&
+		    cmd != ASM_CMD_SHARED_MEM_UNMAP_REGIONS)
+			return true;
+		/* A successful basic ACK has no map handle. */
+		if (cmd == ASM_CMD_SHARED_MEM_MAP_REGIONS && !payload[1])
+			return false;
+	} else if (opcode == ASM_CMDRSP_SHARED_MEM_MAP_REGIONS) {
+		if (!payload || size < sizeof(*payload) || !payload[0])
+			return false;
+		cmd = ASM_CMD_SHARED_MEM_MAP_REGIONS;
+	} else if (opcode == ASM_CMD_SHARED_MEM_UNMAP_REGIONS) {
+		/* Only a basic response carries the required unmap status. */
+		return false;
+	} else {
+		return true;
+	}
+
+	if (!token || ac->mmap_opcode != cmd || ac->mmap_token != token)
+		return false;
+	ac->mmap_token = 0;
+	return true;
+}
+
 static int32_t q6asm_srvc_callback(struct apr_client_data *data, void *priv)
 {
 	uint32_t dir = 0;
@@ -1923,8 +1976,10 @@ static int32_t q6asm_srvc_callback(struct apr_client_data *data, void *priv)
 	ac = q6asm_get_audio_client(session_id);
 	dir = q6asm_get_flag_from_token(&asm_token, ASM_DIRECTION_OFFSET);
 
-	if (!ac || atomic_read(&ac->reset)) {
-		pr_debug("%s: session[%d] freed or reset\n",
+	if (!ac || atomic_read(&ac->reset) ||
+	    (session_id && !q6asm_mmap_accept(ac, data->token, data->opcode,
+					      payload, data->payload_size))) {
+		pr_debug("%s: session[%d] stale or invalid reply\n",
 			 __func__, session_id);
 		if ((session_id > 0 &&
 			session_id <= ASM_ACTIVE_STREAMS_ALLOWED))
@@ -8622,6 +8677,52 @@ int q6asm_ds1_set_stream_endp_params(struct audio_client *ac,
 }
 EXPORT_SYMBOL(q6asm_ds1_set_stream_endp_params);
 
+/* Return the wait result, or a negative transport error. */
+static int q6asm_mmap_xfer(struct audio_client *ac, struct apr_hdr *hdr, int dir)
+{
+	unsigned long flags;
+	int id = ac->session;
+	int rc;
+
+	if (id < 0 || id > ASM_ACTIVE_STREAMS_ALLOWED)
+		return -EINVAL;
+	if (id) {
+		spin_lock_irqsave(&session[id].session_lock, flags);
+		if (atomic_read(&ac->reset) || session[id].ac != ac ||
+		    ac->mmap_opcode) {
+			rc = ac->mmap_opcode ? -EBUSY : -ENETRESET;
+			spin_unlock_irqrestore(&session[id].session_lock, flags);
+			return rc;
+		}
+		q6asm_mmap_arm(ac, hdr);
+	}
+	atomic_set(&ac->mem_state, -1);
+	if (hdr->opcode == ASM_CMD_SHARED_MEM_UNMAP_REGIONS)
+		atomic_set(&ac->unmap_cb_success, 0);
+	else
+		WRITE_ONCE(ac->port[dir].tmp_hdl, 0);
+	if (id)
+		spin_unlock_irqrestore(&session[id].session_lock, flags);
+
+	rc = apr_send_pkt(ac->mmap_apr, (void *)hdr);
+	if (rc >= 0)
+		rc = wait_event_timeout(ac->mem_wait,
+				atomic_read(&ac->reset) ||
+				atomic_read(&ac->mem_state) > 0 ||
+				(!atomic_read(&ac->mem_state) &&
+				 (hdr->opcode == ASM_CMD_SHARED_MEM_UNMAP_REGIONS ||
+				  READ_ONCE(ac->port[dir].tmp_hdl))),
+				msecs_to_jiffies(TIMEOUT_MS));
+
+	if (id) {
+		spin_lock_irqsave(&session[id].session_lock, flags);
+		ac->mmap_token = 0;
+		ac->mmap_opcode = 0;
+		spin_unlock_irqrestore(&session[id].session_lock, flags);
+	}
+	return atomic_read(&ac->reset) ? -ENETRESET : rc;
+}
+
 /**
  * q6asm_memory_map -
  *       command to send memory map for ASM
@@ -8672,7 +8773,6 @@ int q6asm_memory_map(struct audio_client *ac, phys_addr_t buf_add, int dir,
 	mmap_regions = (struct avs_cmd_shared_mem_map_regions *)
 							mmap_region_cmd;
 	q6asm_add_mmaphdr(ac, &mmap_regions->hdr, cmd_size, dir);
-	atomic_set(&ac->mem_state, -1);
 	mmap_regions->hdr.opcode = ASM_CMD_SHARED_MEM_MAP_REGIONS;
 	mmap_regions->mem_pool_id = ADSP_MEMORY_MAP_SHMEM8_4K_POOL;
 	mmap_regions->num_regions = bufcnt & 0x00ff;
@@ -8681,7 +8781,6 @@ int q6asm_memory_map(struct audio_client *ac, phys_addr_t buf_add, int dir,
 		sizeof(struct avs_cmd_shared_mem_map_regions));
 	mregions = (struct avs_shared_map_region_payload *)payload;
 
-	ac->port[dir].tmp_hdl = 0;
 	port = &ac->port[dir];
 	pr_debug("%s: buf_add 0x%pK, bufsz: %d\n", __func__,
 		&buf_add, bufsz);
@@ -8690,19 +8789,13 @@ int q6asm_memory_map(struct audio_client *ac, phys_addr_t buf_add, int dir,
 	mregions->mem_size_bytes = bufsz;
 	++mregions;
 
-	rc = apr_send_pkt(ac->mmap_apr, (uint32_t *) mmap_region_cmd);
+	rc = q6asm_mmap_xfer(ac, &mmap_regions->hdr, dir);
 	if (rc < 0) {
 		pr_err("%s: mmap op[0x%x]rc[%d]\n", __func__,
 					mmap_regions->hdr.opcode, rc);
-		rc = -EINVAL;
 		kfree(buffer_node);
 		goto fail_cmd;
 	}
-
-	rc = wait_event_timeout(ac->mem_wait,
-			(atomic_read(&ac->mem_state) >= 0 &&
-			 ac->port[dir].tmp_hdl),
-			msecs_to_jiffies(TIMEOUT_MS));
 	if (!rc) {
 		pr_err("%s: timeout. waited for memory_map\n", __func__);
 		rc = -ETIMEDOUT;
@@ -8767,8 +8860,6 @@ int q6asm_memory_unmap(struct audio_client *ac, phys_addr_t buf_add, int dir)
 	q6asm_add_mmaphdr(ac, &mem_unmap.hdr,
 			sizeof(struct avs_cmd_shared_mem_unmap_regions),
 			dir);
-	atomic_set(&ac->unmap_cb_success, 0);
-	atomic_set(&ac->mem_state, -1);
 	mem_unmap.hdr.opcode = ASM_CMD_SHARED_MEM_UNMAP_REGIONS;
 	mem_unmap.mem_map_handle = 0;
 	list_for_each_safe(ptr, next, &ac->port[dir].mem_map_handle) {
@@ -8792,17 +8883,12 @@ int q6asm_memory_unmap(struct audio_client *ac, phys_addr_t buf_add, int dir)
 		rc = -ENETRESET;
 		goto fail_cmd;
 	}
-	rc = apr_send_pkt(ac->mmap_apr, (uint32_t *) &mem_unmap);
+	rc = q6asm_mmap_xfer(ac, &mem_unmap.hdr, dir);
 	if (rc < 0) {
 		pr_err("%s: mem_unmap op[0x%x]rc[%d]\n", __func__,
 					mem_unmap.hdr.opcode, rc);
-		rc = -EINVAL;
 		goto fail_cmd;
 	}
-
-	rc = wait_event_timeout(ac->mem_wait,
-			atomic_read(&ac->reset) || atomic_read(&ac->mem_state) >= 0,
-			msecs_to_jiffies(TIMEOUT_MS));
 	if (atomic_read(&ac->reset)) {
 		rc = -ENETRESET;
 		goto fail_cmd;
@@ -8931,7 +9017,6 @@ static int q6asm_memory_map_regions(struct audio_client *ac, int dir,
 		goto free_nodes;
 	}
 	q6asm_add_mmaphdr(ac, &mmap_regions->hdr, cmd_size, dir);
-	atomic_set(&ac->mem_state, -1);
 	pr_debug("%s: mmap_region=0x%pK token=0x%x\n", __func__,
 		mmap_regions, ((ac->session << 8) | dir));
 
@@ -8945,7 +9030,6 @@ static int q6asm_memory_map_regions(struct audio_client *ac, int dir,
 		sizeof(struct avs_cmd_shared_mem_map_regions));
 	mregions = (struct avs_shared_map_region_payload *)payload;
 
-	ac->port[dir].tmp_hdl = 0;
 	port = &ac->port[dir];
 	for (i = 0; i < bufcnt_t; i++) {
 		ab = &port->buf[i];
@@ -8960,20 +9044,12 @@ static int q6asm_memory_map_regions(struct audio_client *ac, int dir,
 		rc = -ENETRESET;
 		goto free_nodes;
 	}
-	rc = apr_send_pkt(ac->mmap_apr, (uint32_t *) mmap_region_cmd);
+	rc = q6asm_mmap_xfer(ac, &mmap_regions->hdr, dir);
 	if (rc < 0) {
 		pr_err("%s: mmap_regions op[0x%x]rc[%d]\n", __func__,
 					mmap_regions->hdr.opcode, rc);
-		rc = -EINVAL;
 		goto free_nodes;
 	}
-
-	rc = wait_event_timeout(ac->mem_wait,
-			atomic_read(&ac->reset) ||
-			atomic_read(&ac->mem_state) > 0 ||
-			(!atomic_read(&ac->mem_state) &&
-			 READ_ONCE(ac->port[dir].tmp_hdl)),
-			msecs_to_jiffies(TIMEOUT_MS));
 	if (atomic_read(&ac->reset)) {
 		rc = -ENETRESET;
 		goto free_nodes;
@@ -9055,8 +9131,6 @@ static int q6asm_memory_unmap_regions(struct audio_client *ac, int dir)
 
 	cmd_size = sizeof(struct avs_cmd_shared_mem_unmap_regions);
 	q6asm_add_mmaphdr(ac, &mem_unmap.hdr, cmd_size, dir);
-	atomic_set(&ac->unmap_cb_success, 0);
-	atomic_set(&ac->mem_state, -1);
 	mem_unmap.hdr.opcode = ASM_CMD_SHARED_MEM_UNMAP_REGIONS;
 	mem_unmap.mem_map_handle = 0;
 	list_for_each_safe(ptr, next, &ac->port[dir].mem_map_handle) {
@@ -9081,16 +9155,12 @@ static int q6asm_memory_unmap_regions(struct audio_client *ac, int dir)
 		rc = -ENETRESET;
 		goto fail_cmd;
 	}
-	rc = apr_send_pkt(ac->mmap_apr, (uint32_t *) &mem_unmap);
+	rc = q6asm_mmap_xfer(ac, &mem_unmap.hdr, dir);
 	if (rc < 0) {
 		pr_err("mmap_regions op[0x%x]rc[%d]\n",
 				mem_unmap.hdr.opcode, rc);
 		goto fail_cmd;
 	}
-
-	rc = wait_event_timeout(ac->mem_wait,
-			atomic_read(&ac->reset) || atomic_read(&ac->mem_state) >= 0,
-			msecs_to_jiffies(TIMEOUT_MS));
 	if (atomic_read(&ac->reset)) {
 		rc = -ENETRESET;
 		goto fail_cmd;
