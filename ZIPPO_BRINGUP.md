@@ -2301,3 +2301,40 @@ still quiesce independent CPU users holding previously returned
 pointers. Firmware packet reuse and real device behavior remain
 unverified. No DT, card registration, Android, boot image or flashing
 changes.
+
+### Inactive Tavil card construction and CPU ring checks
+
+Commit 7a88777fdc283b5564dcb2d47d8eccff9ed716bf passed Image
+53298666633, Kbuild 53298666621 and DTB 53298666729. Changes under
+techpack/audio and both workflow filters require all three checks.
+
+The official LineageOS Lenovo sm8150-audio.dtsi at
+5ec6f5cefe75eb3983a8413cb63a2718f64f4c20 and the disabled Zippo
+sound-tavil node agree on qcom,sm8150-asoc-snd-tavil and
+sm8150-tavil-snd-card. Prepare a device-managed snd_soc_card for
+that single model only. Require available ancestors, retain all
+existing machine and provider checks, keep the original four links
+with their embedded recovery state, and unwind the complete devres
+group on failure. RX bind still validates the 9.6 MHz clock and
+routing and installs the translated graph. Do not duplicate routes.
+No probe, registration, module init or DT enablement is added.
+Both ARM64 workflows require the constructor and keep the existing
+checks against card registration and physical resource calls.
+
+Synchronize buffer publication and detach with the port mutex as
+well as the numbered callback lock. Check the full CPU index before
+selection, reject detached rings on release and DSP availability,
+and check ring bounds, map presence and transfer lengths before
+synchronous data submission. Reject reads without a matching mapping.
+Keep debug access to buffer metadata inside the mutex. The async
+write path no longer forms an unused synchronous buffer pointer.
+
+Host tests exercised detached and out-of-range indices (including
+256), valid acquire/release, model and availability rejection, link
+failure, incomplete counts, original array identity and devres unwind.
+PCM/ASM and Tavil tests passed normally and with ASan/UBSan (leak
+detection disabled). YAML and shell syntax checks passed. Mocks
+do not validate real device concurrency. CPU pointers already handed
+to callers still require caller quiescence. APR sends can race reset.
+Before registration verify provider readiness, unbind ordering and
+ASoC card state reporting. No Android changes, boot image or flashing.

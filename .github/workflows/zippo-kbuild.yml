@@ -80,6 +80,7 @@ jobs:
           test -s "$link_obj"
           llvm-nm --defined-only "$link_obj" > out/zippo-tavil-links-defined.txt
           grep -w zippo_tavil_prepare_links out/zippo-tavil-links-defined.txt
+          grep -w zippo_tavil_prepare_card out/zippo-tavil-links-defined.txt
           if grep -E '__initcall|init_module' out/zippo-tavil-links-defined.txt; then
             echo "Unexpected Tavil link constructor initcall"
             exit 1

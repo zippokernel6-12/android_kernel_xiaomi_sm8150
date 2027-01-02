@@ -28,4 +28,7 @@ int zippo_tavil_prepare_links(struct device *dev,
 			      struct snd_soc_dai_link **links,
 			      unsigned int *num_links);
 
+/* Caller owns registration and must unregister before devres teardown. */
+int zippo_tavil_prepare_card(struct device *dev, struct snd_soc_card **out);
+
 #endif

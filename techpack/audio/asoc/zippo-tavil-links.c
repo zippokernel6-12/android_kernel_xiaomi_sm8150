@@ -4,6 +4,7 @@
 #include <linux/err.h>
 #include <linux/errno.h>
 #include <linux/of.h>
+#include <linux/module.h>
 #include <linux/jiffies.h>
 #include <linux/notifier.h>
 #include <linux/spinlock.h>
@@ -474,6 +475,58 @@ int zippo_tavil_prepare_links(struct device *dev,
 	devres_remove_group(dev, group);
 	*links = set->links;
 	*num_links = ZIPPO_NUM_LINKS;
+	return 0;
+
+unwind:
+	devres_release_group(dev, group);
+	return ret;
+}
+
+/*
+ * Build only the inactive Zippo card. The link array embeds recovery
+ * state, so the card must keep the original array through unbind.
+ * RX init owns the validated DAPM routes. Do not parse them twice.
+ */
+int zippo_tavil_prepare_card(struct device *dev, struct snd_soc_card **out)
+{
+	struct snd_soc_card *card;
+	const char *model;
+	unsigned int count;
+	void *group;
+	int ret;
+
+	if (!out)
+		return -EINVAL;
+	*out = NULL;
+	if (!dev || !dev->of_node || !zippo_node_available(dev->of_node))
+		return -ENODEV;
+	if (of_property_count_strings(dev->of_node, "qcom,model") != 1 ||
+	    of_property_read_string(dev->of_node, "qcom,model", &model) ||
+	    strcmp(model, "sm8150-tavil-snd-card"))
+		return -EINVAL;
+
+	group = devres_open_group(dev, NULL, GFP_KERNEL);
+	if (!group)
+		return -ENOMEM;
+	card = devm_kzalloc(dev, sizeof(*card), GFP_KERNEL);
+	if (!card) {
+		ret = -ENOMEM;
+		goto unwind;
+	}
+	ret = zippo_tavil_prepare_links(dev, &card->dai_link, &count);
+	if (ret)
+		goto unwind;
+	if (!card->dai_link || count != ZIPPO_NUM_LINKS) {
+		ret = -EINVAL;
+		goto unwind;
+	}
+
+	card->dev = dev;
+	card->owner = THIS_MODULE;
+	card->name = "sm8150-tavil-snd-card";
+	card->num_links = count;
+	devres_remove_group(dev, group);
+	*out = card;
 	return 0;
 
 unwind:

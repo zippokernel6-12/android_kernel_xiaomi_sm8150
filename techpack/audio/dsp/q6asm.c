@@ -1263,6 +1263,7 @@ static struct audio_buffer *q6asm_swap_buffers(struct audio_client *ac,
 	struct audio_buffer *old;
 	unsigned long flags;
 
+	mutex_lock(&port->lock);
 	spin_lock_irqsave(&session[ac->session].session_lock, flags);
 	old = port->buf;
 	port->buf = buf;
@@ -1270,6 +1271,7 @@ static struct audio_buffer *q6asm_swap_buffers(struct audio_client *ac,
 	port->cpu_buf = 0;
 	port->dsp_buf = 0;
 	spin_unlock_irqrestore(&session[ac->session].session_lock, flags);
+	mutex_unlock(&port->lock);
 	return old;
 }
 
@@ -2839,10 +2841,10 @@ void *q6asm_is_cpu_buf_avail(int dir, struct audio_client *ac, uint32_t *size,
 				uint32_t *index)
 {
 	void *data;
-	unsigned char idx;
+	uint32_t idx;
 	struct audio_port_data *port;
 
-	if (!ac || ((dir != IN) && (dir != OUT))) {
+	if (!ac || !size || !index || ((dir != IN) && (dir != OUT))) {
 		pr_err("%s: ac %pK dir %d\n", __func__, ac, dir);
 		return NULL;
 	}
@@ -2852,15 +2854,15 @@ void *q6asm_is_cpu_buf_avail(int dir, struct audio_client *ac, uint32_t *size,
 
 		mutex_lock(&port->lock);
 		idx = port->cpu_buf;
-		if (port->buf == NULL) {
-			pr_err("%s: Buffer pointer null\n", __func__);
+		if (!port->buf || idx >= port->max_buf_cnt) {
+			pr_err("%s: Invalid CPU buffer\n", __func__);
 			mutex_unlock(&port->lock);
 			return NULL;
 		}
 		/* dir 0: used = 0 means buf in use
 		 * dir 1: used = 1 means buf in use
 		 */
-		if (port->buf[idx].used == dir) {
+		if (port->buf[idx].used == (u32)dir) {
 			/* To make it more robust, we could loop and get the
 			 * next avail buf, its risky though
 			 */
@@ -2904,7 +2906,6 @@ int q6asm_cpu_buf_release(int dir, struct audio_client *ac)
 {
 	struct audio_port_data *port;
 	int ret = 0;
-	int idx;
 
 	if (!ac || ((dir != IN) && (dir != OUT))) {
 		pr_err("%s: ac %pK dir %d\n", __func__, ac, dir);
@@ -2915,7 +2916,10 @@ int q6asm_cpu_buf_release(int dir, struct audio_client *ac)
 	if (ac->io_mode & SYNC_IO_MODE) {
 		port = &ac->port[dir];
 		mutex_lock(&port->lock);
-		idx = port->cpu_buf;
+		if (!port->buf || !port->max_buf_cnt) {
+			mutex_unlock(&port->lock);
+			return -EINVAL;
+		}
 		if (port->cpu_buf == 0) {
 			port->cpu_buf = port->max_buf_cnt - 1;
 		} else if (port->cpu_buf < port->max_buf_cnt) {
@@ -2949,7 +2953,6 @@ int q6asm_cpu_buf_release_nolock(int dir, struct audio_client *ac)
 {
 	struct audio_port_data *port;
 	int ret = 0;
-	int idx;
 
 	if (!ac || ((dir != IN) && (dir != OUT))) {
 		pr_err("%s: ac %pK dir %d\n", __func__, ac, dir);
@@ -2961,7 +2964,6 @@ int q6asm_cpu_buf_release_nolock(int dir, struct audio_client *ac)
 		port = &ac->port[dir];
 		if (!port->buf || !port->max_buf_cnt)
 			return -EINVAL;
-		idx = port->cpu_buf;
 		if (port->cpu_buf == 0) {
 			port->cpu_buf = port->max_buf_cnt - 1;
 		} else if (port->cpu_buf < port->max_buf_cnt) {
@@ -2995,10 +2997,10 @@ void *q6asm_is_cpu_buf_avail_nolock(int dir, struct audio_client *ac,
 					uint32_t *size, uint32_t *index)
 {
 	void *data;
-	unsigned char idx;
+	uint32_t idx;
 	struct audio_port_data *port;
 
-	if (!ac || ((dir != IN) && (dir != OUT))) {
+	if (!ac || !size || !index || ((dir != IN) && (dir != OUT))) {
 		pr_err("%s: ac %pK dir %d\n", __func__, ac, dir);
 		return NULL;
 	}
@@ -3006,15 +3008,15 @@ void *q6asm_is_cpu_buf_avail_nolock(int dir, struct audio_client *ac,
 	port = &ac->port[dir];
 
 	idx = port->cpu_buf;
-	if (port->buf == NULL) {
-		pr_err("%s: Buffer pointer null\n", __func__);
+	if (!port->buf || idx >= port->max_buf_cnt) {
+		pr_err("%s: Invalid CPU buffer\n", __func__);
 		return NULL;
 	}
 	/*
 	 * dir 0: used = 0 means buf in use
 	 * dir 1: used = 1 means buf in use
 	 */
-	if (port->buf[idx].used == dir) {
+	if (port->buf[idx].used == (u32)dir) {
 		/*
 		 * To make it more robust, we could loop and get the
 		 * next avail buf, its risky though
@@ -3058,7 +3060,8 @@ int q6asm_is_dsp_buf_avail(int dir, struct audio_client *ac)
 		mutex_lock(&port->lock);
 		idx = port->dsp_buf;
 
-		if (port->buf[idx].used == (dir ^ 1)) {
+		if (!port->buf || idx >= port->max_buf_cnt ||
+		    port->buf[idx].used == (u32)(dir ^ 1)) {
 			/* To make it more robust, we could loop and get the
 			 * next avail buf, its risky though
 			 */
@@ -9860,8 +9863,10 @@ static int __q6asm_read(struct audio_client *ac, bool is_custom_len_reqd,
 		mutex_lock(&port->lock);
 
 		dsp_buf = port->dsp_buf;
-		if (port->buf == NULL) {
-			pr_err("%s: buf is NULL\n", __func__);
+		if (!port->buf || port->dsp_buf >= port->max_buf_cnt ||
+		    port->cpu_buf >= port->max_buf_cnt ||
+		    list_empty(&port->mem_map_handle) ||
+		    (is_custom_len_reqd && (len < 0 || len > port->buf[dsp_buf].size))) {
 			mutex_unlock(&port->lock);
 			return -EINVAL;
 		}
@@ -9879,6 +9884,7 @@ static int __q6asm_read(struct audio_client *ac, bool is_custom_len_reqd,
 		read.buf_addr_lsw = lower_32_bits(ab->phys);
 		read.buf_addr_msw = msm_audio_populate_upper_32_bits(ab->phys);
 
+		read.mem_map_handle = 0;
 		list_for_each_safe(ptr, next, &ac->port[OUT].mem_map_handle) {
 			buf_node = list_entry(ptr, struct asm_buffer_node,
 					list);
@@ -9886,6 +9892,10 @@ static int __q6asm_read(struct audio_client *ac, bool is_custom_len_reqd,
 				read.mem_map_handle = buf_node->mmap_hdl;
 				break;
 			}
+		}
+		if (!read.mem_map_handle) {
+			mutex_unlock(&port->lock);
+			return -EINVAL;
 		}
 		dev_vdbg(ac->dev, "memory_map handle in q6asm_read: [%0x]:",
 				read.mem_map_handle);
@@ -9899,10 +9909,10 @@ static int __q6asm_read(struct audio_client *ac, bool is_custom_len_reqd,
 				   WAIT_CMD);
 		port->dsp_buf = q6asm_get_next_buf(ac, port->dsp_buf,
 						   port->max_buf_cnt);
-		mutex_unlock(&port->lock);
 		dev_vdbg(ac->dev, "%s: buf add[%pK] token[0x%x] uid[%d]\n",
 				__func__, &ab->phys, read.hdr.token,
 				read.seq_id);
+		mutex_unlock(&port->lock);
 		rc = apr_send_pkt(ac->apr, (uint32_t *) &read);
 		if (rc < 0) {
 			pr_err("%s: read op[0x%x]rc[%d]\n",
@@ -9981,8 +9991,10 @@ int q6asm_read_nolock(struct audio_client *ac)
 
 		dsp_buf = port->dsp_buf;
 		if (!port->buf || port->dsp_buf >= port->max_buf_cnt ||
-		    port->cpu_buf >= port->max_buf_cnt)
+		    port->cpu_buf >= port->max_buf_cnt ||
+		    list_empty(&port->mem_map_handle)) {
 			return -EINVAL;
+		}
 		ab = &port->buf[dsp_buf];
 
 		dev_vdbg(ac->dev, "%s: session[%d]dsp-buf[%d][%pK]cpu_buf[%d][%pK]\n",
@@ -10005,6 +10017,7 @@ int q6asm_read_nolock(struct audio_client *ac)
 				   0, /* Direction flag is NA */
 				   WAIT_CMD);
 
+		read.mem_map_handle = 0;
 		list_for_each_safe(ptr, next, &ac->port[OUT].mem_map_handle) {
 			buf_node = list_entry(ptr, struct asm_buffer_node,
 					list);
@@ -10012,6 +10025,9 @@ int q6asm_read_nolock(struct audio_client *ac)
 				read.mem_map_handle = buf_node->mmap_hdl;
 				break;
 			}
+		}
+		if (!read.mem_map_handle) {
+			return -EINVAL;
 		}
 
 		port->dsp_buf = q6asm_get_next_buf(ac, port->dsp_buf,
@@ -10048,8 +10064,6 @@ int q6asm_async_write(struct audio_client *ac,
 	struct asm_data_cmd_write_v2 write;
 	struct asm_buffer_node *buf_node = NULL;
 	struct list_head *ptr, *next;
-	struct audio_buffer        *ab;
-	struct audio_port_data     *port;
 	phys_addr_t lbuf_phys_addr;
 	u32 liomode;
 	u32 io_compressed;
@@ -10066,8 +10080,6 @@ int q6asm_async_write(struct audio_client *ac,
 
 	q6asm_stream_add_hdr_async(
 			ac, &write.hdr, sizeof(write), TRUE, ac->stream_id);
-	port = &ac->port[IN];
-	ab = &port->buf[port->dsp_buf];
 
 	/* Pass session id as token for AIO scheme */
 	write.hdr.token = param->uid;
@@ -10246,6 +10258,13 @@ int q6asm_write(struct audio_client *ac, uint32_t len, uint32_t msw_ts,
 		mutex_lock(&port->lock);
 
 		dsp_buf = port->dsp_buf;
+		if (!port->buf || port->dsp_buf >= port->max_buf_cnt ||
+		    port->cpu_buf >= port->max_buf_cnt ||
+		    list_empty(&port->mem_map_handle) ||
+		    len > port->buf[dsp_buf].size) {
+			mutex_unlock(&port->lock);
+			return -EINVAL;
+		}
 		ab = &port->buf[dsp_buf];
 
 		q6asm_update_token(&write.hdr.token,
@@ -10281,9 +10300,8 @@ int q6asm_write(struct audio_client *ac, uint32_t len, uint32_t msw_ts,
 				write.seq_id,
 				write.buf_size,
 				write.mem_map_handle);
-		mutex_unlock(&port->lock);
-
 		config_debug_fs_write(ab);
+		mutex_unlock(&port->lock);
 
 		rc = apr_send_pkt(ac->apr, (uint32_t *) &write);
 		if (rc < 0) {
@@ -10340,8 +10358,11 @@ int q6asm_write_nolock(struct audio_client *ac, uint32_t len, uint32_t msw_ts,
 
 		dsp_buf = port->dsp_buf;
 		if (!port->buf || port->dsp_buf >= port->max_buf_cnt ||
-		    port->cpu_buf >= port->max_buf_cnt)
+		    port->cpu_buf >= port->max_buf_cnt ||
+		    list_empty(&port->mem_map_handle) ||
+		    len > port->buf[dsp_buf].size) {
 			return -EINVAL;
+		}
 		ab = &port->buf[dsp_buf];
 
 		q6asm_update_token(&write.hdr.token,

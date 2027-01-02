@@ -223,6 +223,7 @@ mock = r"""
 #include <errno.h>
 #include <stdio.h>
 #define OUT 1
+#define dev_vdbg(dev,...) ((void)(dev))
 #define ASM_ACTIVE_STREAMS_ALLOWED 1
 #define SYNC_IO_MODE 1
 #define LEGACY_PCM_MODE 0
@@ -250,11 +251,13 @@ struct asm_buffer_node { struct list_head list; phys_addr_t buf_phys_addr; unsig
 struct audio_buffer { phys_addr_t phys; void *data, *dma_buf; unsigned size, actual_size, used; };
 struct audio_port_data {
     struct list_head mem_map_handle;
-    int lock, dsp_lock, max_buf_cnt, cpu_buf, dsp_buf;
+    int lock, dsp_lock;
+    unsigned max_buf_cnt, cpu_buf, dsp_buf;
     unsigned tmp_hdl;
     struct audio_buffer *buf;
 };
 struct audio_client {
+    void *dev;
     int session, cmd_wait, time_wait, mem_wait, time_flag, reset, cmd_lock;
     int cmd_state, cmd_state_pp, mem_state, unmap_cb_success;
     unsigned mmap_token, mmap_opcode;
@@ -407,7 +410,7 @@ int main(void)
     for (mode=8; mode<=15; ++mode) {
         struct audio_client *ac=q6asm_audio_client_alloc(NULL, NULL);
         assert(ac);
-        ac->cmd_lock=0;
+        ac->cmd_lock=ac->port[0].lock=0;
         ac->mmap_apr=this_mmap.apr=ac;
         struct audio_port_data *port=&ac->port[0];
         port->buf=calloc(2,sizeof(*port->buf));
@@ -445,7 +448,7 @@ int main(void)
     assert(sends==7);
     mode=16;
     struct audio_client *client=q6asm_audio_client_alloc(NULL,NULL);
-    client->cmd_lock=0;
+    client->cmd_lock=client->port[0].lock=client->port[1].lock=0;
     client->mmap_apr=this_mmap.apr=client;
     watched=&client->port[0];
     check_detach=1;
@@ -464,11 +467,26 @@ int main(void)
             contiguous ? q6asm_audio_client_buf_free_contiguous : q6asm_audio_client_buf_free;
         assert(!allocate(0,client,4096,2));
         assert(watched->buf && watched->max_buf_cnt==2);
+        uint32_t size=0, idx=0;
+        watched->cpu_buf=256;
+        assert(!q6asm_is_cpu_buf_avail(IN,client,&size,&idx));
+        assert(!q6asm_is_cpu_buf_avail_nolock(IN,client,&size,&idx));
+        assert(q6asm_cpu_buf_release(IN,client)==-EINVAL);
+        assert(q6asm_cpu_buf_release_nolock(IN,client)==-EINVAL);
+        watched->cpu_buf=0;
+        assert(q6asm_is_cpu_buf_avail(IN,client,&size,&idx)==watched->buf[0].data);
+        assert(!q6asm_cpu_buf_release(IN,client));
+        assert(q6asm_is_cpu_buf_avail_nolock(IN,client,&size,&idx)==watched->buf[0].data);
+        assert(!q6asm_cpu_buf_release_nolock(IN,client));
         watched->cpu_buf=watched->dsp_buf=1;
         assert(!release(0,client) && !release(0,client));
         assert(!watched->buf && !watched->max_buf_cnt && !client->cmd_lock);
     }
     assert(releases==4);
+    assert(q6asm_cpu_buf_release(IN,client)==-EINVAL);
+    assert(q6asm_cpu_buf_release_nolock(IN,client)==-EINVAL);
+    assert(q6asm_is_dsp_buf_avail(OUT,client)<0);
+    assert(!client->port[0].lock && !client->port[1].lock);
     q6asm_session_free(client);
     struct audio_buffer sample={.phys=123,.size=4096,.actual_size=9,.used=1};
     u32 done[]={124,0,4,4092};
@@ -520,6 +538,12 @@ with tempfile.TemporaryDirectory() as tmp:
                     + function("int q6asm_memory_unmap(")
                     + function("static int q6asm_memory_map_regions(")
                     + function("static int q6asm_memory_unmap_regions(")
+                    + function("static uint32_t q6asm_get_next_buf(")
+                    + function("void *q6asm_is_cpu_buf_avail(")
+                    + function("void *q6asm_is_cpu_buf_avail_nolock(")
+                    + function("int q6asm_cpu_buf_release(")
+                    + function("int q6asm_cpu_buf_release_nolock(")
+                    + function("int q6asm_is_dsp_buf_avail(")
                     + function("static struct audio_buffer *q6asm_swap_buffers(")
                     + function("int q6asm_audio_client_buf_free(")
                     + function("int q6asm_audio_client_buf_free_contiguous(")

@@ -941,6 +941,75 @@ int main(void)
 }
 """
 
+CARD = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#define THIS_MODULE ((void *)1)
+#define ZIPPO_NUM_LINKS 4
+#define GFP_KERNEL 0
+struct device_node { bool available; const char *model; int names; };
+struct device { struct device_node *of_node; };
+struct snd_soc_dai_link { int id; };
+struct snd_soc_card {
+    struct device *dev;
+    void *owner;
+    const char *name;
+    struct snd_soc_dai_link *dai_link;
+    int num_links;
+};
+static struct snd_soc_card storage;
+static struct snd_soc_dai_link links[4];
+static int released, retained, fail;
+#define zippo_node_available(n) ((n)->available)
+#define of_property_count_strings(n,k) ((n)->names)
+#define of_property_read_string(n,k,p) ((*(p)=(n)->model) ? 0 : -EINVAL)
+#define devres_open_group(d,p,g) (fail==1 ? NULL : (d))
+#define devm_kzalloc(d,s,g) (fail==2 ? NULL : &storage)
+#define devres_release_group(d,g) (++released)
+#define devres_remove_group(d,g) (++retained)
+static int zippo_tavil_prepare_links(struct device *d,
+                                     struct snd_soc_dai_link **l, unsigned *n)
+{
+    assert(d && d->of_node->available);
+    *l=links;
+    *n=fail==4 ? 3 : 4;
+    return fail==3 ? -ENODEV : 0;
+}
+"""
+CARD_TEST = r"""
+int main(void)
+{
+    struct device_node n={false,"sm8150-tavil-snd-card",1};
+    struct device d={&n};
+    struct snd_soc_card *out=&storage;
+    assert(zippo_tavil_prepare_card(&d,NULL)==-EINVAL);
+    assert(zippo_tavil_prepare_card(&d,&out)==-ENODEV && !out);
+    n.available=true;
+    n.names=2;
+    assert(zippo_tavil_prepare_card(&d,&out)==-EINVAL && !out);
+    n.names=1;
+    n.model="foreign";
+    assert(zippo_tavil_prepare_card(&d,&out)==-EINVAL && !out);
+    n.model="sm8150-tavil-snd-card";
+    for (fail=1;fail<=4;fail++) {
+        assert(zippo_tavil_prepare_card(&d,&out)<0 && !out);
+        assert(!retained);
+    }
+    assert(released==3);
+    fail=0;
+    assert(!zippo_tavil_prepare_card(&d,&out));
+    assert(out==&storage && out->dev==&d && out->owner==THIS_MODULE);
+    assert(!strcmp(out->name,n.model) && out->dai_link==links);
+    assert(out->num_links==4 && retained==1 && released==3);
+    puts("Inactive Tavil card construction and unwind: PASS");
+    return 0;
+}
+"""
+
+
 def main():
     c = CODEC.read_text()
     core = (ROOT / "sound/soc/soc-core.c").read_text()
@@ -965,6 +1034,11 @@ def main():
     ))
     with tempfile.TemporaryDirectory() as tmp:
         path = pathlib.Path(tmp) / "test.c"
+        path.write_text(CARD + l[l.index("int zippo_tavil_prepare_card("):] + CARD_TEST)
+        exe = pathlib.Path(tmp) / "card"
+        subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                        str(path), "-o", str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
         path.write_text(source)
         exe = pathlib.Path(tmp) / "test"
         subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
