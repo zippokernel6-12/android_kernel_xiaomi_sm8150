@@ -247,10 +247,10 @@ struct list_head { struct list_head *next, *prev; };
 #define list_entry(p,t,m) ((t *)(p))
 #define list_del(p) do { (p)->prev->next=(p)->next; (p)->next->prev=(p)->prev; } while (0)
 struct asm_buffer_node { struct list_head list; phys_addr_t buf_phys_addr; unsigned mmap_hdl; };
-struct audio_buffer { phys_addr_t phys; void *data, *dma_buf; };
+struct audio_buffer { phys_addr_t phys; void *data, *dma_buf; unsigned size, actual_size, used; };
 struct audio_port_data {
     struct list_head mem_map_handle;
-    int lock, dsp_lock, max_buf_cnt;
+    int lock, dsp_lock, max_buf_cnt, cpu_buf, dsp_buf;
     unsigned tmp_hdl;
     struct audio_buffer *buf;
 };
@@ -310,7 +310,32 @@ struct avs_cmd_shared_mem_unmap_regions { struct apr_hdr hdr; unsigned mem_map_h
 #define msm_audio_populate_upper_32_bits(v) 0
 #define ADSP_MEMORY_MAP_SHMEM8_4K_POOL 1
 #define ASM_CMD_SHARED_MEM_MAP_REGIONS 41
-#define msm_audio_ion_free(p) ((void)(p))
+#define IN 0
+#define U32_MAX UINT_MAX
+#define lockdep_assert_held(p) assert(*(p))
+#define PAGE_SIZE 4096
+#define kcalloc(n,s,f) calloc(n,s)
+#define list_empty(h) ((h)->next==(h))
+enum { READDONE_IDX_BUFADD_LSW, READDONE_IDX_BUFADD_MSW,
+       READDONE_IDX_OFFSET, READDONE_IDX_SIZE };
+static int allocs, releases, fail_at, check_detach;
+static struct audio_port_data *watched;
+static int msm_audio_ion_alloc(void **dma, unsigned size, phys_addr_t *phys,
+                               size_t *len, void **data)
+{
+    assert(!session[1].session_lock && !watched->buf);
+    if (++allocs==fail_at) return -ENOMEM;
+    *dma=*data=calloc(1,size);
+    *phys=123+4096*allocs;
+    *len=size;
+    return 0;
+}
+static void msm_audio_ion_free(void *dma)
+{
+    assert(!session[1].session_lock && !watched->buf);
+    ++releases;
+    free(dma);
+}
 typedef unsigned char u8;
 struct avs_cmd_shared_mem_map_regions {
     struct apr_hdr hdr;
@@ -339,6 +364,9 @@ static int apr_send_pkt(void *handle, uint32_t *data)
         }
         return 0;
     }
+    if (check_detach)
+        assert(!watched->buf && !watched->max_buf_cnt &&
+               !watched->cpu_buf && !watched->dsp_buf && !session[1].session_lock);
     assert(!ac->unmap_cb_success);
     ++sends;
     if (mode == 4) ac->reset = 1;
@@ -387,7 +415,9 @@ int main(void)
         port->buf[0].phys=123;
         port->buf[1].phys=4219;
         struct list_head *head=&port->mem_map_handle;
+        mutex_lock(&ac->cmd_lock);
         int rc=q6asm_memory_map_regions(ac,0,4096,2,mode==12);
+        mutex_unlock(&ac->cmd_lock);
         assert(rc==(mode==8 ? -ENETRESET : mode==9 ? -EINVAL :
                     mode==10 ? -ETIMEDOUT : 0));
         if (!rc) {
@@ -402,7 +432,7 @@ int main(void)
                 if (ac->reset) ac->mmap_apr=NULL;
                 if (scenario==13) mode=4;
                 if (scenario==14) mode=5;
-                int result=q6asm_memory_unmap_regions(ac,0);
+                int result=q6asm_memory_unmap_regions(ac,0,port->buf);
                 assert(result==(scenario==15 ? 0 : scenario==14 ? -EINVAL : -ENETRESET));
                 mode=scenario;
                 INIT_LIST_HEAD(head);
@@ -413,6 +443,45 @@ int main(void)
         q6asm_session_free(ac);
     }
     assert(sends==7);
+    mode=16;
+    struct audio_client *client=q6asm_audio_client_alloc(NULL,NULL);
+    client->cmd_lock=0;
+    client->mmap_apr=this_mmap.apr=client;
+    watched=&client->port[0];
+    check_detach=1;
+    assert(q6asm_audio_client_buf_alloc_contiguous(0,client,0,2)==-EINVAL);
+    assert(q6asm_audio_client_buf_alloc(0,client,4096,0)==-EINVAL);
+    fail_at=2;
+    assert(q6asm_audio_client_buf_alloc(0,client,4096,2)==-ENOMEM);
+    assert(!watched->buf && releases==1);
+    fail_at=3;
+    assert(q6asm_audio_client_buf_alloc_contiguous(0,client,4096,2)==-ENOMEM);
+    assert(!watched->buf && !client->cmd_lock);
+    for (int contiguous=0;contiguous<=1;++contiguous) {
+        int (*allocate)(unsigned,struct audio_client *,unsigned,unsigned)=
+            contiguous ? q6asm_audio_client_buf_alloc_contiguous : q6asm_audio_client_buf_alloc;
+        int (*release)(unsigned,struct audio_client *)=
+            contiguous ? q6asm_audio_client_buf_free_contiguous : q6asm_audio_client_buf_free;
+        assert(!allocate(0,client,4096,2));
+        assert(watched->buf && watched->max_buf_cnt==2);
+        watched->cpu_buf=watched->dsp_buf=1;
+        assert(!release(0,client) && !release(0,client));
+        assert(!watched->buf && !watched->max_buf_cnt && !client->cmd_lock);
+    }
+    assert(releases==4);
+    q6asm_session_free(client);
+    struct audio_buffer sample={.phys=123,.size=4096,.actual_size=9,.used=1};
+    u32 done[]={124,0,4,4092};
+    assert(!q6asm_capture_done(&sample,done));
+    done[0]=123;
+    done[2]=UINT_MAX;
+    assert(!q6asm_capture_done(&sample,done));
+    done[2]=5;
+    assert(!q6asm_capture_done(&sample,done));
+    assert(sample.used && sample.actual_size==9);
+    done[2]=4;
+    assert(q6asm_capture_done(&sample,done));
+    assert(!sample.used && sample.actual_size==4092);
     struct audio_client first={.session=1}, second={.session=1};
     struct apr_hdr hdr={ASM_CMD_SHARED_MEM_MAP_REGIONS,0x01000100};
     u32 reply[2]={ASM_CMD_SHARED_MEM_MAP_REGIONS,0};
@@ -451,7 +520,12 @@ with tempfile.TemporaryDirectory() as tmp:
                     + function("int q6asm_memory_unmap(")
                     + function("static int q6asm_memory_map_regions(")
                     + function("static int q6asm_memory_unmap_regions(")
-                    + function("int q6asm_audio_client_buf_free_contiguous(") + check)
+                    + function("static struct audio_buffer *q6asm_swap_buffers(")
+                    + function("int q6asm_audio_client_buf_free(")
+                    + function("int q6asm_audio_client_buf_free_contiguous(")
+                    + function("int q6asm_audio_client_buf_alloc(")
+                    + function("int q6asm_audio_client_buf_alloc_contiguous(")
+                    + function("static bool q6asm_capture_done(") + check)
     subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                     str(path), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
@@ -655,6 +729,59 @@ with tempfile.TemporaryDirectory() as tmp:
     path = pathlib.Path(tmp) / "owners.c"
     exe = path.with_suffix("")
     path.write_text(owners.replace("EXPORT_SYMBOL(apr_deregister);", ""))
+    subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    str(path), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+
+copy_period = section("static int msm_pcm_copy_capture_period(",
+                      "static int msm_pcm_capture_copy(")
+copy_mock = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#define __user
+#define min_t(t,a,b) ((t)(a)<(t)(b) ? (t)(a) : (t)(b))
+static int fault;
+static int copy_to_user(void *dst, const char *src, unsigned long n)
+{
+    if (fault==1) return 1;
+    memcpy(dst,src,n);
+    return 0;
+}
+static int clear_user(char *dst, unsigned long n)
+{
+    if (fault==2) return 1;
+    memset(dst,0,n);
+    return 0;
+}
+"""
+copy_test = r"""
+int main(void)
+{
+    const char src[8]="abcdefgh";
+    char dst[10]="0123456789";
+    assert(!msm_pcm_copy_capture_period(dst+1,src,8,3,5,8));
+    assert(!memcmp(dst,"0defgh\0\0\09",10));
+    assert(!msm_pcm_copy_capture_period(dst+1,src,8,7,1,2));
+    assert(dst[1]=='h' && !dst[2] && dst[3]=='f');
+    assert(msm_pcm_copy_capture_period(dst,src,8,7,2,8)==-EINVAL);
+    assert(msm_pcm_copy_capture_period(dst,src,8,~0U,0,8)==-EINVAL);
+    assert(!msm_pcm_copy_capture_period(dst+1,src,8,8,0,99));
+    assert(!memcmp(dst,"0\0\0\0\0\0\0\0\09",10));
+    fault=1;
+    assert(msm_pcm_copy_capture_period(dst,src,8,0,8,8)==-EFAULT);
+    fault=2;
+    assert(msm_pcm_copy_capture_period(dst,src,8,0,2,8)==-EFAULT);
+    puts("PCM bounded capture copy regression: passed");
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    path = pathlib.Path(tmp) / "copy.c"
+    exe = path.with_suffix("")
+    path.write_text(copy_mock + copy_period + copy_test)
     subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                     str(path), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

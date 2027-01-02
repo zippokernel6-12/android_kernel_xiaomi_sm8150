@@ -8,6 +8,7 @@
 
 
 #include <linux/init.h>
+#include <linux/uaccess.h>
 #include <audio_compat_pcm.h>
 #include <linux/err.h>
 #include <linux/module.h>
@@ -1462,12 +1463,28 @@ static int msm_pcm_playback_close(struct snd_pcm_substream *substream)
 	return 0;
 }
 
+/* Pad short captures in the destination without writing past the DMA period. */
+static int msm_pcm_copy_capture_period(void __user *dst, const char *src,
+				       unsigned int period, unsigned int offset,
+				       unsigned int size, unsigned long requested)
+{
+	unsigned long count = min_t(unsigned long, requested, period);
+	unsigned long valid = min_t(unsigned long, count, size);
+
+	if (offset > period || size > period - offset)
+		return -EINVAL;
+	if (valid && copy_to_user(dst, src + offset, valid))
+		return -EFAULT;
+	if (count > valid && clear_user((char __user *)dst + valid, count - valid))
+		return -EFAULT;
+	return 0;
+}
+
 static int msm_pcm_capture_copy(struct snd_pcm_substream *substream,
 		 int channel, unsigned long hwoff, void __user *buf,
 						 unsigned long fbytes)
 {
 	int ret = 0;
-	int xfer;
 	char *bufptr;
 	void *data = NULL;
 	uint32_t idx = 0;
@@ -1511,30 +1528,14 @@ static int msm_pcm_capture_copy(struct snd_pcm_substream *substream,
 	pr_debug("fbytes = %lu\n", fbytes);
 	pr_debug("idx = %d\n", idx);
 	if (bufptr) {
-		xfer = fbytes;
-		if (xfer > size)
-			xfer = size;
-		offset = prtd->in_frame_info[idx].offset;
-		pr_debug("Offset value = %d\n", offset);
-
-		if (size && offset >= size) {
-			pr_err("%s: Invalid dsp buf offset\n", __func__);
-			ret = -EFAULT;
+		if (idx >= CAPTURE_MAX_NUM_PERIODS) {
 			q6asm_cpu_buf_release(OUT, prtd->audio_client);
-			goto fail;
+			return -EINVAL;
 		}
-
-		if ((size == 0 || size < prtd->pcm_count) && ((offset + size) < prtd->pcm_count)) {
-			memset(bufptr + offset + size, 0, prtd->pcm_count - size);
-			if (fbytes > prtd->pcm_count)
-				size = xfer = prtd->pcm_count;
-			else
-				size = xfer = fbytes;
-		}
-
-		if (copy_to_user(buf, bufptr+offset, xfer)) {
-			pr_err("Failed to copy buf to user\n");
-			ret = -EFAULT;
+		offset = prtd->in_frame_info[idx].offset;
+		ret = msm_pcm_copy_capture_period(buf, bufptr, prtd->pcm_count,
+						  offset, size, fbytes);
+		if (ret) {
 			q6asm_cpu_buf_release(OUT, prtd->audio_client);
 			goto fail;
 		}
@@ -1542,11 +1543,6 @@ static int msm_pcm_capture_copy(struct snd_pcm_substream *substream,
 			q6asm_cpu_buf_release(OUT, prtd->audio_client);
 			return -ENETRESET;
 		}
-		fbytes -= xfer;
-		size -= xfer;
-		prtd->in_frame_info[idx].offset += xfer;
-		pr_debug("%s:fbytes = %lu: size=%d: xfer=%d\n",
-					__func__, fbytes, size, xfer);
 		pr_debug(" Sending next buffer to dsp\n");
 		memset(&prtd->in_frame_info[idx], 0,
 		       sizeof(struct msm_audio_in_frame_info));

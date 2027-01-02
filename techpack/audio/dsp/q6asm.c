@@ -133,7 +133,8 @@ static void q6asm_add_hdr_async(struct audio_client *ac, struct apr_hdr *hdr,
 static int q6asm_memory_map_regions(struct audio_client *ac, int dir,
 				uint32_t bufsz, uint32_t bufcnt,
 				bool is_contiguous);
-static int q6asm_memory_unmap_regions(struct audio_client *ac, int dir);
+static int q6asm_memory_unmap_regions(struct audio_client *ac, int dir,
+				      const struct audio_buffer *buf);
 static void q6asm_reset_buf_state(struct audio_client *ac);
 
 
@@ -848,8 +849,10 @@ static int q6asm_map_cal_memory(int32_t cal_type,
 
 	common_client.port[IN].buf->phys = cal_block->cal_data.paddr;
 
+	mutex_lock(&common_client.cmd_lock);
 	result = q6asm_memory_map_regions(&common_client,
 			IN, cal_block->map_data.map_size, 1, 1);
+	mutex_unlock(&common_client.cmd_lock);
 	if (result < 0) {
 		pr_err("%s: mmap did not work! size = %zd result %d\n",
 			__func__,
@@ -925,7 +928,8 @@ static int q6asm_unmap_cal_memory(int32_t cal_type,
 
 	common_client.port[IN].buf->phys = cal_block->cal_data.paddr;
 
-	result2 = q6asm_memory_unmap_regions(&common_client, IN);
+	result2 = q6asm_memory_unmap_regions(&common_client, IN,
+					     common_client.port[IN].buf);
 	if (result2 < 0) {
 		pr_err("%s: unmap failed, err %d\n",
 			__func__, result2);
@@ -1173,8 +1177,10 @@ int q6asm_map_rtac_block(struct rtac_cal_block_data *cal_block)
 
 	common_client.port[OUT].buf->phys = cal_block->cal_data.paddr;
 
+	mutex_lock(&common_client.cmd_lock);
 	result = q6asm_memory_map_regions(&common_client,
 			OUT, cal_block->map_data.map_size, 1, 1);
+	mutex_unlock(&common_client.cmd_lock);
 	if (result < 0) {
 		pr_err("%s: mmap did not work! size = %d result %d\n",
 			__func__,
@@ -1224,7 +1230,8 @@ int q6asm_unmap_rtac_block(uint32_t *mem_map_handle)
 		goto done;
 
 
-	result2 = q6asm_memory_unmap_regions(&common_client, OUT);
+	result2 = q6asm_memory_unmap_regions(&common_client, OUT,
+					     common_client.port[OUT].buf);
 	if (result2 < 0) {
 		pr_err("%s: unmap failed, err %d\n",
 			__func__, result2);
@@ -1243,14 +1250,40 @@ done:
 	return result;
 }
 
+/*
+ * cmd_lock serializes setup and teardown. The numbered APR callback
+ * holds session_lock through the client callback, including mmap requeue.
+ * Detach before unmapping so no later completion can follow the old array.
+ * Never wait for APR or release DMA storage while holding the spinlock.
+ */
+static struct audio_buffer *q6asm_swap_buffers(struct audio_client *ac,
+		unsigned int dir, struct audio_buffer *buf, unsigned int count)
+{
+	struct audio_port_data *port = &ac->port[dir];
+	struct audio_buffer *old;
+	unsigned long flags;
+
+	spin_lock_irqsave(&session[ac->session].session_lock, flags);
+	old = port->buf;
+	port->buf = buf;
+	port->max_buf_cnt = count;
+	port->cpu_buf = 0;
+	port->dsp_buf = 0;
+	spin_unlock_irqrestore(&session[ac->session].session_lock, flags);
+	return old;
+}
+
 int q6asm_audio_client_buf_free(unsigned int dir,
 			struct audio_client *ac)
 {
 	struct audio_port_data *port;
+	struct audio_buffer *buf;
 	int cnt = 0;
 	int rc = 0;
 
-	pr_debug("%s: Session id %d\n", __func__, ac->session);
+	if (!ac || dir > OUT || ac->session <= 0 ||
+	    ac->session > ASM_ACTIVE_STREAMS_ALLOWED)
+		return -EINVAL;
 	mutex_lock(&ac->cmd_lock);
 	if (ac->io_mode & SYNC_IO_MODE) {
 		port = &ac->port[dir];
@@ -1260,9 +1293,10 @@ int q6asm_audio_client_buf_free(unsigned int dir,
 			return 0;
 		}
 		cnt = port->max_buf_cnt - 1;
+		buf = q6asm_swap_buffers(ac, dir, NULL, 0);
 
 		if (!list_empty(&port->mem_map_handle)) {
-			rc = q6asm_memory_unmap_regions(ac, dir);
+			rc = q6asm_memory_unmap_regions(ac, dir, buf);
 			/* All entries share the allocation freed by unmap. */
 			INIT_LIST_HEAD(&port->mem_map_handle);
 			if (rc < 0)
@@ -1271,20 +1305,18 @@ int q6asm_audio_client_buf_free(unsigned int dir,
 		}
 
 		while (cnt >= 0) {
-			if (port->buf[cnt].data) {
+			if (buf[cnt].data) {
 				if (!rc || atomic_read(&ac->reset))
 					msm_audio_ion_free(
-						port->buf[cnt].dma_buf);
+						buf[cnt].dma_buf);
 
-				port->buf[cnt].dma_buf = NULL;
-				port->buf[cnt].data = NULL;
-				port->buf[cnt].phys = 0;
-				--(port->max_buf_cnt);
+				buf[cnt].dma_buf = NULL;
+				buf[cnt].data = NULL;
+				buf[cnt].phys = 0;
 			}
 			--cnt;
 		}
-		kfree(port->buf);
-		port->buf = NULL;
+		kfree(buf);
 	}
 	mutex_unlock(&ac->cmd_lock);
 	return 0;
@@ -1303,10 +1335,13 @@ int q6asm_audio_client_buf_free_contiguous(unsigned int dir,
 			struct audio_client *ac)
 {
 	struct audio_port_data *port;
+	struct audio_buffer *buf;
 	int cnt = 0;
 	int rc = 0;
 
-	pr_debug("%s: Session id %d\n", __func__, ac->session);
+	if (!ac || dir > OUT || ac->session <= 0 ||
+	    ac->session > ASM_ACTIVE_STREAMS_ALLOWED)
+		return -EINVAL;
 	mutex_lock(&ac->cmd_lock);
 	port = &ac->port[dir];
 	if (!port->buf) {
@@ -1314,9 +1349,10 @@ int q6asm_audio_client_buf_free_contiguous(unsigned int dir,
 		return 0;
 	}
 	cnt = port->max_buf_cnt - 1;
+	buf = q6asm_swap_buffers(ac, dir, NULL, 0);
 
 	if (cnt >= 0) {
-		rc = q6asm_memory_unmap(ac, port->buf[0].phys, dir);
+		rc = q6asm_memory_unmap(ac, buf[0].phys, dir);
 		/* The period nodes share one allocation with the first node. */
 		INIT_LIST_HEAD(&port->mem_map_handle);
 		if (rc < 0)
@@ -1324,25 +1360,23 @@ int q6asm_audio_client_buf_free_contiguous(unsigned int dir,
 							__func__, rc);
 	}
 
-	if (port->buf[0].data) {
+	if (buf[0].data) {
 		pr_debug("%s: data[%pK], phys[%pK], dma_buf[%pK]\n",
 			__func__,
-			port->buf[0].data,
-			&port->buf[0].phys,
-			port->buf[0].dma_buf);
+			buf[0].data,
+			&buf[0].phys,
+			buf[0].dma_buf);
 		if (!rc || atomic_read(&ac->reset))
-			msm_audio_ion_free(port->buf[0].dma_buf);
-		port->buf[0].dma_buf = NULL;
+			msm_audio_ion_free(buf[0].dma_buf);
+		buf[0].dma_buf = NULL;
 	}
 
 	while (cnt >= 0) {
-		port->buf[cnt].data = NULL;
-		port->buf[cnt].phys = 0;
+		buf[cnt].data = NULL;
+		buf[cnt].phys = 0;
 		cnt--;
 	}
-	port->max_buf_cnt = 0;
-	kfree(port->buf);
-	port->buf = NULL;
+	kfree(buf);
 	mutex_unlock(&ac->cmd_lock);
 	return 0;
 }
@@ -1658,12 +1692,12 @@ int q6asm_audio_client_buf_alloc(unsigned int dir,
 			unsigned int bufsz,
 			uint32_t bufcnt)
 {
-	int cnt = 0;
+	unsigned int cnt = 0;
 	int rc = 0;
 	struct audio_buffer *buf;
 	size_t len;
 
-	if (!(ac) || !(bufsz) || ((dir != IN) && (dir != OUT))) {
+	if (!ac || !bufcnt || !bufsz || ((dir != IN) && (dir != OUT))) {
 		pr_err("%s: ac %pK bufsz %d dir %d\n", __func__, ac, bufsz,
 			dir);
 		return -EINVAL;
@@ -1672,32 +1706,31 @@ int q6asm_audio_client_buf_alloc(unsigned int dir,
 	pr_debug("%s: session[%d]bufsz[%d]bufcnt[%d]\n", __func__, ac->session,
 		bufsz, bufcnt);
 
-	if (ac->session <= 0 || ac->session > 8) {
+	if (ac->session <= 0 || ac->session > ASM_ACTIVE_STREAMS_ALLOWED) {
 		pr_err("%s: Session ID is invalid, session = %d\n", __func__,
 			ac->session);
-		goto fail;
+		return -EINVAL;
 	}
 
 	if (ac->io_mode & SYNC_IO_MODE) {
+		mutex_lock(&ac->cmd_lock);
 		if (ac->port[dir].buf) {
 			pr_debug("%s: buffer already allocated\n", __func__);
+			mutex_unlock(&ac->cmd_lock);
 			return 0;
 		}
-		mutex_lock(&ac->cmd_lock);
 		if (bufcnt > (U32_MAX/sizeof(struct audio_buffer))) {
 			pr_err("%s: Buffer size overflows", __func__);
 			mutex_unlock(&ac->cmd_lock);
-			goto fail;
+			return -EINVAL;
 		}
 		buf = kzalloc(((sizeof(struct audio_buffer))*bufcnt),
 				GFP_KERNEL);
 
 		if (!buf) {
 			mutex_unlock(&ac->cmd_lock);
-			goto fail;
+			return -EINVAL;
 		}
-
-		ac->port[dir].buf = buf;
 
 		while (cnt < bufcnt) {
 			if (bufsz > 0) {
@@ -1711,8 +1744,11 @@ int q6asm_audio_client_buf_alloc(unsigned int dir,
 					if (rc) {
 						pr_err("%s: ION Get Physical for AUDIO failed, rc = %d\n",
 							__func__, rc);
+						while (cnt)
+							msm_audio_ion_free(buf[--cnt].dma_buf);
+						kfree(buf);
 						mutex_unlock(&ac->cmd_lock);
-					goto fail;
+						return rc;
 					}
 
 					buf[cnt].used = 1;
@@ -1723,12 +1759,13 @@ int q6asm_audio_client_buf_alloc(unsigned int dir,
 					   buf[cnt].data,
 					   &buf[cnt].phys,
 					   &buf[cnt].phys);
-					ac->port[dir].max_buf_cnt = ++cnt;
+					++cnt;
 				}
 			}
 		}
-		mutex_unlock(&ac->cmd_lock);
+		q6asm_swap_buffers(ac, dir, buf, cnt);
 		rc = q6asm_memory_map_regions(ac, dir, bufsz, cnt, 0);
+		mutex_unlock(&ac->cmd_lock);
 		if (rc < 0) {
 			pr_err("%s: CMD Memory_map_regions failed %d for size %d\n",
 				__func__, rc, bufsz);
@@ -1758,13 +1795,13 @@ int q6asm_audio_client_buf_alloc_contiguous(unsigned int dir,
 			unsigned int bufsz,
 			unsigned int bufcnt)
 {
-	int cnt = 0;
+	unsigned int cnt = 0;
 	int rc = 0;
 	struct audio_buffer *buf;
 	size_t len;
 	int bytes_to_alloc;
 
-	if (!(ac) || ((dir != IN) && (dir != OUT))) {
+	if (!ac || !bufcnt || !bufsz || ((dir != IN) && (dir != OUT))) {
 		pr_err("%s: ac %pK dir %d\n", __func__, ac, dir);
 		return -EINVAL;
 	}
@@ -1776,30 +1813,29 @@ int q6asm_audio_client_buf_alloc_contiguous(unsigned int dir,
 	if (ac->session <= 0 || ac->session > ASM_ACTIVE_STREAMS_ALLOWED) {
 		pr_err("%s: Session ID is invalid, session = %d\n", __func__,
 			ac->session);
-		goto fail;
+		return -EINVAL;
 	}
 
+	mutex_lock(&ac->cmd_lock);
 	if (ac->port[dir].buf) {
 		pr_err("%s: buffer already allocated\n", __func__);
+		mutex_unlock(&ac->cmd_lock);
 		return 0;
 	}
-	mutex_lock(&ac->cmd_lock);
-	buf = kzalloc(((sizeof(struct audio_buffer))*bufcnt),
-			GFP_KERNEL);
+	buf = kcalloc(bufcnt, sizeof(*buf), GFP_KERNEL);
 
 	if (!buf) {
 		pr_err("%s: buffer allocation failed\n", __func__);
 		mutex_unlock(&ac->cmd_lock);
-		goto fail;
+		return -EINVAL;
 	}
 
-	ac->port[dir].buf = buf;
-
 	/* check for integer overflow */
-	if ((bufcnt > 0) && ((INT_MAX / bufcnt) < bufsz)) {
+	if (bufsz > (INT_MAX - (PAGE_SIZE - 1)) / bufcnt) {
 		pr_err("%s: integer overflow\n", __func__);
+		kfree(buf);
 		mutex_unlock(&ac->cmd_lock);
-		goto fail;
+		return -EINVAL;
 	}
 	bytes_to_alloc = bufsz * bufcnt;
 
@@ -1813,8 +1849,9 @@ int q6asm_audio_client_buf_alloc_contiguous(unsigned int dir,
 	if (rc) {
 		pr_err("%s: Audio ION alloc is failed, rc = %d\n",
 			__func__, rc);
+		kfree(buf);
 		mutex_unlock(&ac->cmd_lock);
-		goto fail;
+		return rc;
 	}
 
 	buf[0].used = dir ^ 1;
@@ -1828,8 +1865,10 @@ int q6asm_audio_client_buf_alloc_contiguous(unsigned int dir,
 			if (!buf[cnt].data) {
 				pr_err("%s: Buf alloc failed\n",
 							__func__);
+				msm_audio_ion_free(buf[0].dma_buf);
+				kfree(buf);
 				mutex_unlock(&ac->cmd_lock);
-				goto fail;
+				return -EINVAL;
 			}
 			buf[cnt].used = dir ^ 1;
 			buf[cnt].size = bufsz;
@@ -1842,9 +1881,9 @@ int q6asm_audio_client_buf_alloc_contiguous(unsigned int dir,
 		}
 		cnt++;
 	}
-	ac->port[dir].max_buf_cnt = cnt;
-	mutex_unlock(&ac->cmd_lock);
+	q6asm_swap_buffers(ac, dir, buf, cnt);
 	rc = q6asm_memory_map_regions(ac, dir, bufsz, cnt, 1);
+	mutex_unlock(&ac->cmd_lock);
 	if (rc < 0) {
 		pr_err("%s: CMD Memory_map_regions failed %d for size %d\n",
 			__func__, rc, bufsz);
@@ -2144,6 +2183,23 @@ static void q6asm_process_mtmx_get_param_rsp(struct audio_client *ac,
 	}
 }
 
+/* Validate the whole capture range before returning ownership to the CPU. */
+static bool q6asm_capture_done(struct audio_buffer *buf, const u32 *payload)
+{
+	u32 offset = payload[READDONE_IDX_OFFSET];
+	u32 size = payload[READDONE_IDX_SIZE];
+
+	if (lower_32_bits(buf->phys) != payload[READDONE_IDX_BUFADD_LSW] ||
+	    msm_audio_populate_upper_32_bits(buf->phys) !=
+			payload[READDONE_IDX_BUFADD_MSW] ||
+	    offset > buf->size || size > buf->size - offset)
+		return false;
+
+	buf->actual_size = size;
+	buf->used = 0;
+	return true;
+}
+
 static int32_t q6asm_callback(struct apr_client_data *data, void *priv)
 {
 	int i = 0;
@@ -2436,13 +2492,10 @@ static int32_t q6asm_callback(struct apr_client_data *data, void *priv)
 	switch (data->opcode) {
 	case ASM_DATA_EVENT_WRITE_DONE_V2:{
 		struct audio_port_data *port = &ac->port[IN];
-		if (data->payload_size >= 2 * sizeof(uint32_t))
-			dev_vdbg(ac->dev, "%s: Rxed opcode[0x%x] status[0x%x] token[%d]",
-					__func__, payload[0], payload[1],
-					data->token);
-		else
-			dev_err(ac->dev, "%s: payload size of %x is less than expected.\n",
-				__func__, data->payload_size);
+		if (data->payload_size < 2 * sizeof(uint32_t)) {
+			spin_unlock_irqrestore(&session[session_id].session_lock, flags);
+			return -EINVAL;
+		}
 		if (ac->io_mode & SYNC_IO_MODE) {
 			if (port->buf == NULL) {
 				pr_err("%s: Unexpected Write Done\n",
@@ -2464,11 +2517,9 @@ static int32_t q6asm_callback(struct apr_client_data *data, void *priv)
 					flags);
 				return -EINVAL;
 			}
-			if ( data->payload_size >= 2 * sizeof(uint32_t) &&
-				(lower_32_bits(port->buf[buf_index].phys) !=
-				payload[0] || 
-				msm_audio_populate_upper_32_bits(
-					port->buf[buf_index].phys) != payload[1])) {
+			if (lower_32_bits(port->buf[buf_index].phys) != payload[0] ||
+			    msm_audio_populate_upper_32_bits(
+					port->buf[buf_index].phys) != payload[1]) {
 				pr_debug("%s: Expected addr %pK\n",
 				__func__, &port->buf[buf_index].phys);
 				pr_err("%s: rxedl[0x%x] rxedu [0x%x]\n",
@@ -2585,24 +2636,12 @@ static int32_t q6asm_callback(struct apr_client_data *data, void *priv)
 					flags);
 				return -EINVAL;
 			}
-			port->buf[buf_index].used = 0;
-			if (lower_32_bits(port->buf[buf_index].phys) !=
-			payload[READDONE_IDX_BUFADD_LSW] ||
-			msm_audio_populate_upper_32_bits(
-				port->buf[buf_index].phys) !=
-					payload[READDONE_IDX_BUFADD_MSW]) {
-				dev_vdbg(ac->dev, "%s: Expected addr %pK\n",
-					__func__, &port->buf[buf_index].phys);
-				pr_err("%s: rxedl[0x%x] rxedu[0x%x]\n",
-					__func__,
-				payload[READDONE_IDX_BUFADD_LSW],
-				payload[READDONE_IDX_BUFADD_MSW]);
-				spin_unlock_irqrestore(&port->dsp_lock,
-							dsp_flags);
-				break;
+			if (!q6asm_capture_done(&port->buf[buf_index], payload)) {
+				spin_unlock_irqrestore(&port->dsp_lock, dsp_flags);
+				spin_unlock_irqrestore(&session[session_id].session_lock,
+						       flags);
+				return -EINVAL;
 			}
-			port->buf[buf_index].actual_size =
-				payload[READDONE_IDX_SIZE];
 			spin_unlock_irqrestore(&port->dsp_lock, dsp_flags);
 		}
 		break;
@@ -2920,6 +2959,8 @@ int q6asm_cpu_buf_release_nolock(int dir, struct audio_client *ac)
 
 	if (ac->io_mode & SYNC_IO_MODE) {
 		port = &ac->port[dir];
+		if (!port->buf || !port->max_buf_cnt)
+			return -EINVAL;
 		idx = port->cpu_buf;
 		if (port->cpu_buf == 0) {
 			port->cpu_buf = port->max_buf_cnt - 1;
@@ -8957,6 +8998,7 @@ static int q6asm_memory_map_regions(struct audio_client *ac, int dir,
 	}
 	pr_debug("%s: Session[%d]\n", __func__, ac->session);
 
+	lockdep_assert_held(&ac->cmd_lock);
 	bufcnt_t = (is_contiguous) ? 1 : bufcnt;
 	bufsz_t = (is_contiguous) ? (bufsz * bufcnt) : bufsz;
 
@@ -8999,7 +9041,6 @@ static int q6asm_memory_map_regions(struct audio_client *ac, int dir,
 	mmap_regions = (struct avs_cmd_shared_mem_map_regions *)
 							mmap_region_cmd;
 
-	mutex_lock(&ac->cmd_lock);
 	if (atomic_read(&ac->reset)) {
 		rc = -ENETRESET;
 		goto free_nodes;
@@ -9073,7 +9114,6 @@ static int q6asm_memory_map_regions(struct audio_client *ac, int dir,
 free_nodes:
 	kfree(buffer_node);
 fail_cmd:
-	mutex_unlock(&ac->cmd_lock);
 	kfree(mmap_region_cmd);
 	mmap_region_cmd = NULL;
 	return rc;
@@ -9085,13 +9125,14 @@ fail_cmd:
  *
  * @ac: Audio client handle
  * @dir: RX or TX session
+ * @buf: First buffer of the mapping being retired
  *
  * Returns 0 on success or error on failure
  */
-static int q6asm_memory_unmap_regions(struct audio_client *ac, int dir)
+static int q6asm_memory_unmap_regions(struct audio_client *ac, int dir,
+				      const struct audio_buffer *buf)
 {
 	struct avs_cmd_shared_mem_unmap_regions mem_unmap;
-	struct audio_port_data *port = NULL;
 	struct asm_buffer_node *buf_node = NULL;
 	struct list_head *ptr, *next;
 	phys_addr_t buf_add;
@@ -9102,10 +9143,9 @@ static int q6asm_memory_unmap_regions(struct audio_client *ac, int dir)
 		pr_err("%s: APR handle NULL\n", __func__);
 		return -EINVAL;
 	}
-	port = &ac->port[dir];
-	if (!port->buf)
+	if (!buf)
 		return -EINVAL;
-	buf_add = port->buf->phys;
+	buf_add = buf->phys;
 	if (atomic_read(&ac->reset)) {
 		rc = -ENETRESET;
 		goto fail_cmd;
@@ -9940,6 +9980,9 @@ int q6asm_read_nolock(struct audio_client *ac)
 
 
 		dsp_buf = port->dsp_buf;
+		if (!port->buf || port->dsp_buf >= port->max_buf_cnt ||
+		    port->cpu_buf >= port->max_buf_cnt)
+			return -EINVAL;
 		ab = &port->buf[dsp_buf];
 
 		dev_vdbg(ac->dev, "%s: session[%d]dsp-buf[%d][%pK]cpu_buf[%d][%pK]\n",
@@ -10296,6 +10339,9 @@ int q6asm_write_nolock(struct audio_client *ac, uint32_t len, uint32_t msw_ts,
 				FALSE);
 
 		dsp_buf = port->dsp_buf;
+		if (!port->buf || port->dsp_buf >= port->max_buf_cnt ||
+		    port->cpu_buf >= port->max_buf_cnt)
+			return -EINVAL;
 		ab = &port->buf[dsp_buf];
 
 		q6asm_update_token(&write.hdr.token,

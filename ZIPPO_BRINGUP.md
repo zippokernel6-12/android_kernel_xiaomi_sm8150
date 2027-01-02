@@ -2269,3 +2269,35 @@ buffer lifetime before client close or firmware behavior. A late
 wire packet received after a port has been reassigned still needs
 command-specific matching. No card registration, DT changes,
 Android writes, boot image or flashing.
+
+### ASM buffer teardown and bounded PCM capture
+
+Commit 812f2f019c642b97c896c6daa38fc4ea8c492317 passed Image
+53294610785, Kbuild 53294610792 and DTB 53294610805. Both filtered
+workflows cover techpack/audio and test_pcm_reset.py. DTB runs on push.
+
+The Lenovo LineageOS kernel at 5ec6f5cefe75eb3983a8413cb63a2718f64f4c20
+frees the contiguous array under cmd_lock. The target's numbered
+callbacks instead hold the session spinlock through the application
+callback. Publish initialized arrays and detach them under that same
+spinlock. Clear both ring indices and count at detach. Keep cmd_lock
+through mapping and pass the detached array to region unmap. APR waits
+and DMA release stay outside the spinlock. Keep partially allocated
+buffers private and unwind locally on allocation failure.
+
+Reject truncated write completions and validate capture address,
+offset and size before returning a synchronous buffer to the CPU.
+For a short PCM capture with nonzero offset, pad only the requested
+destination range up to one period. The previous DMA-side memset
+could run past the end of the period by the offset. Reject invalid
+capture indices and guard callback requeue against a detached array.
+
+Actual-source PCM and ASM tests passed normally and with ASan/UBSan
+(leak detection disabled). Added allocation failure, both free paths,
+detach before unmap and DMA release, repeated close, invalid address
+and range, short capture padding, guard bytes and copy fault tests.
+Host mocks check ordering, not real IRQ concurrency. Callers must
+still quiesce independent CPU users holding previously returned
+pointers. Firmware packet reuse and real device behavior remain
+unverified. No DT, card registration, Android, boot image or flashing
+changes.
