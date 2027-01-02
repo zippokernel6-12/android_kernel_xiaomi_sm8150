@@ -2170,3 +2170,36 @@ errors and with ASan/UBSan (LeakSanitizer unavailable under ptrace).
 These mocks cannot validate APR handle lifetime, real IRQ races or
 reuse of session IDs. Shared mapping port ownership across DSP
 restart remains open. No card registration or DT changes.
+
+### Shared ASM mapping port ownership across reset
+
+Commit 9f09053f715e75bdf92ef6f9e54b9ef91c7dade9 passed Image
+53199848738, Kbuild 53199848690 and DTB 53199848693.
+Both filtered builds cover techpack/audio and test_pcm_reset.py.
+DTB runs on branch pushes.
+
+The Lenovo LineageOS kernel at 5ec6f5cefe75eb3983a8413cb63a2718f64f4c20
+and the previous port clear a global reference count on reset. An old
+session closing after recovery could decrement the new count. APR
+returns a shared service address, so comparing handles is insufficient.
+
+Track the client owning each numbered session and separate calibration
+and RTAC slots. Repeated acquisition of a slot by the same client is
+idempotent. Calibration retains one registration until reset or exit.
+Reset clears owners and advances the epoch. Check the epoch across
+registration and RTAC unmap. Serialize register and last release with
+a mutex. The reset callback under the APR service mutex takes only
+the short spinlock for ownership updates. APR calls run outside it.
+On ordinary last release, check the wildcard callback owner under the
+APR service mutex and remove only that registration, preserving the
+numbered port count. Generic apr_deregister callers retain their
+existing behavior.
+
+Host tests exercise actual ownership and APR release helpers with
+registration failure, reset during registration, same-address reuse,
+duplicate release, stale RTAC completion, a mismatched owner and
+a still-active numbered port. PCM and ASM tests passed under ASan
+and UBSan with leak detection disabled. AFE/CORE/APR tests passed.
+Real callback concurrency, stale replies after session ID reuse,
+numbered callback removal and in-flight APR sends still need review.
+No card registration, DT or Android changes, boot image or flashing.

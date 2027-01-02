@@ -176,6 +176,7 @@ inline int apr_fill_hdr(void *handle, uint32_t *buf, uint16_t src_port,
 
 int apr_send_pkt(void *handle, uint32_t *buf);
 int apr_deregister(void *handle);
+int apr_deregister_common(void *handle, void *owner);
 void subsys_notif_register(char *client_name, int domain,
 			   struct notifier_block *nb);
 void subsys_notif_deregister(char *client_name);

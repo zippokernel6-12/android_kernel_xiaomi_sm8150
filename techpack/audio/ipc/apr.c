@@ -955,15 +955,7 @@ exit:
 }
 EXPORT_SYMBOL(apr_end_rx_rt);
 
-/**
- * apr_deregister - Clients call to de-register
- * from APR.
- *
- * @handle: APR service handle to de-register
- *
- * Returns 0 on success or -EINVAL on error.
- */
-int apr_deregister(void *handle)
+static int apr_release_service(void *handle, void *common_owner)
 {
 	struct apr_svc *svc = handle;
 	struct apr_client *clnt;
@@ -981,16 +973,26 @@ int apr_deregister(void *handle)
 		return -EINVAL;
 	}
 
+	/* A common callback and numbered ports share one service. */
+	if (common_owner) {
+		if (!svc->fn || svc->priv != common_owner) {
+			mutex_unlock(&svc->m_lock);
+			return -EINVAL;
+		}
+		svc->fn = NULL;
+		svc->priv = NULL;
+	}
+
 	dest_id = svc->dest_id;
 	client_id = svc->client_id;
 	clnt = &client[dest_id][client_id];
 
 	if (svc->svc_cnt > 0) {
-		if (svc->port_cnt)
+		if (!common_owner && svc->port_cnt)
 			svc->port_cnt--;
 		svc->svc_cnt--;
 		if (!svc->svc_cnt) {
-			client[dest_id][client_id].svc_cnt--;
+			clnt->svc_cnt--;
 			pr_debug("%s: service is reset %pK\n", __func__, svc);
 		}
 	}
@@ -1003,16 +1005,36 @@ int apr_deregister(void *handle)
 		svc->client_id = 0;
 		svc->need_reset = 0x0;
 	}
-	if (client[dest_id][client_id].handle &&
-	    !client[dest_id][client_id].svc_cnt) {
-		apr_tal_close(client[dest_id][client_id].handle);
-		client[dest_id][client_id].handle = NULL;
+	if (clnt->handle && !clnt->svc_cnt) {
+		apr_tal_close(clnt->handle);
+		clnt->handle = NULL;
 	}
 	mutex_unlock(&svc->m_lock);
 
 	return 0;
 }
+/**
+ * apr_deregister - Clients call to de-register
+ * from APR.
+ *
+ * @handle: APR service handle to de-register
+ *
+ * Returns 0 on success or -EINVAL on error.
+ */
+int apr_deregister(void *handle)
+{
+	return apr_release_service(handle, NULL);
+}
 EXPORT_SYMBOL(apr_deregister);
+
+/* Release only the matching wildcard registration, preserving live ports. */
+int apr_deregister_common(void *handle, void *owner)
+{
+	if (!owner)
+		return -EINVAL;
+	return apr_release_service(handle, owner);
+}
+EXPORT_SYMBOL(apr_deregister_common);
 
 /**
  * apr_reset - sets up workqueue to de-register

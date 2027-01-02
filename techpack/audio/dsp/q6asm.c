@@ -92,12 +92,19 @@ enum {
 
 /* TODO, combine them together */
 static DEFINE_MUTEX(session_lock);
+/* Session IDs start at one. Calibration and RTAC share common_client. */
+#define ASM_MMAP_CAL 0
+#define ASM_MMAP_RTAC (ASM_ACTIVE_STREAMS_ALLOWED + 1)
 struct asm_mmap {
-	atomic_t ref_cnt;
+	struct audio_client *owner[ASM_MMAP_RTAC + 1];
+	unsigned int users;
+	u64 epoch;
 	void *apr;
 };
 
 static struct asm_mmap this_mmap;
+static DEFINE_MUTEX(asm_mmap_mutex);
+static DEFINE_SPINLOCK(asm_mmap_lock);
 
 struct audio_session {
 	struct audio_client *ac;
@@ -128,7 +135,6 @@ static int q6asm_memory_map_regions(struct audio_client *ac, int dir,
 static int q6asm_memory_unmap_regions(struct audio_client *ac, int dir);
 static void q6asm_reset_buf_state(struct audio_client *ac);
 
-void *q6asm_mmap_apr_reg(void);
 
 static int q6asm_is_valid_session(struct apr_client_data *data, void *priv);
 static int q6asm_get_asm_topology_apptype(struct q6asm_cal_info *cal_info, struct audio_client *ac);
@@ -556,22 +562,105 @@ static void config_debug_fs_init(void)
 
 #endif /*CONFIG_DEBUG_FS*/
 
-int q6asm_mmap_apr_dereg(void)
+/*
+ * Serialize first register and last deregister in process context.
+ * APR delivers reset under svc->m_lock, so the callback must never
+ * take asm_mmap_mutex and no APR call may hold asm_mmap_lock.
+ */
+static int q6asm_mmap_get(struct audio_client *ac, unsigned int slot,
+			  u64 *ticket)
 {
-	int c;
+	unsigned long flags;
+	void *pending = NULL;
+	u64 epoch;
+	int ret = 0;
 
-	c = atomic_sub_return(1, &this_mmap.ref_cnt);
-	if (c == 0) {
-		apr_deregister(this_mmap.apr);
-		common_client.mmap_apr = NULL;
-		pr_debug("%s: APR De-Register common port\n", __func__);
-	} else if (c < 0) {
-		pr_err("%s: APR Common Port Already Closed %d\n",
-			__func__, c);
-		atomic_set(&this_mmap.ref_cnt, 0);
+	if (slot > ASM_MMAP_RTAC)
+		return -EINVAL;
+	mutex_lock(&asm_mmap_mutex);
+	spin_lock_irqsave(&asm_mmap_lock, flags);
+	epoch = this_mmap.epoch;
+	if (!this_mmap.apr) {
+		spin_unlock_irqrestore(&asm_mmap_lock, flags);
+		pending = apr_register("ADSP", "ASM", (apr_fn)q6asm_srvc_callback,
+				       0xFFFFFFFF, &this_mmap);
+		spin_lock_irqsave(&asm_mmap_lock, flags);
+		if (!pending || epoch != this_mmap.epoch) {
+			ret = pending ? -ENETRESET : -ENODEV;
+			goto out;
+		}
+		this_mmap.apr = pending;
+		pending = NULL;
 	}
+	if (this_mmap.owner[slot] && this_mmap.owner[slot] != ac) {
+		ret = -EBUSY;
+		goto out;
+	}
+	if (!this_mmap.owner[slot]) {
+		this_mmap.owner[slot] = ac;
+		this_mmap.users++;
+	}
+	ac->mmap_apr = this_mmap.apr;
+	if (slot == ASM_MMAP_CAL)
+		common_client.apr = this_mmap.apr;
+	if (ticket)
+		*ticket = epoch;
+out:
+	spin_unlock_irqrestore(&asm_mmap_lock, flags);
+	if (pending)
+		apr_deregister_common(pending, &this_mmap);
+	mutex_unlock(&asm_mmap_mutex);
+	return ret;
+}
 
-	return 0;
+static int q6asm_mmap_put(struct audio_client *ac, unsigned int slot,
+			  const u64 *ticket)
+{
+	unsigned long flags;
+	void *last = NULL;
+	int ret = 0;
+
+	if (slot > ASM_MMAP_RTAC)
+		return -EINVAL;
+	mutex_lock(&asm_mmap_mutex);
+	spin_lock_irqsave(&asm_mmap_lock, flags);
+	if (this_mmap.owner[slot] == ac &&
+	    (!ticket || *ticket == this_mmap.epoch)) {
+		this_mmap.owner[slot] = NULL;
+		if (slot == ASM_MMAP_CAL)
+			common_client.apr = NULL;
+		if (ac != &common_client ||
+		    (!this_mmap.owner[ASM_MMAP_CAL] &&
+		     !this_mmap.owner[ASM_MMAP_RTAC]))
+			ac->mmap_apr = NULL;
+		if (!--this_mmap.users) {
+			last = this_mmap.apr;
+			this_mmap.apr = NULL;
+		}
+	}
+	spin_unlock_irqrestore(&asm_mmap_lock, flags);
+	if (last)
+		ret = apr_deregister_common(last, &this_mmap);
+	mutex_unlock(&asm_mmap_mutex);
+	return ret;
+}
+
+static void q6asm_mmap_reset(void)
+{
+	unsigned long flags;
+	void *old;
+
+	spin_lock_irqsave(&asm_mmap_lock, flags);
+	old = this_mmap.apr;
+	this_mmap.apr = NULL;
+	this_mmap.epoch++;
+	this_mmap.users = 0;
+	memset(this_mmap.owner, 0, sizeof(this_mmap.owner));
+	common_client.mmap_apr = NULL;
+	common_client.apr = NULL;
+	spin_unlock_irqrestore(&asm_mmap_lock, flags);
+	if (old)
+		apr_reset(old);
 }
 
 static int q6asm_session_alloc(struct audio_client *ac)
@@ -612,7 +701,7 @@ static void q6asm_session_deregister(struct audio_client *ac)
 	rtac_set_asm_handle(ac->session, NULL);
 	apr_deregister(ac->apr2);
 	apr_deregister(ac->apr);
-	q6asm_mmap_apr_dereg();
+	q6asm_mmap_put(ac, ac->session, NULL);
 	ac->apr2 = NULL;
 	ac->apr = NULL;
 	ac->mmap_apr = NULL;
@@ -641,8 +730,7 @@ static int q6asm_session_register(struct audio_client *ac)
 	rtac_set_asm_handle(ac->session, ac->apr);
 
 	pr_debug("%s: Registering the common port with APR\n", __func__);
-	ac->mmap_apr = q6asm_mmap_apr_reg();
-	if (ac->mmap_apr == NULL)
+	if (q6asm_mmap_get(ac, ac->session, NULL))
 		goto fail_mmap;
 
 	return 0;
@@ -745,14 +833,12 @@ static int q6asm_map_cal_memory(int32_t cal_type,
 		goto done;
 	}
 
-	common_client.mmap_apr = q6asm_mmap_apr_reg();
-	if (common_client.mmap_apr == NULL) {
-		pr_err("%s: q6asm_mmap_apr_reg failed\n",
+	if (q6asm_mmap_get(&common_client, ASM_MMAP_CAL, NULL)) {
+		pr_err("%s: q6asm_mmap_get failed\n",
 			__func__);
 		result = -EPERM;
 		goto done;
 	}
-	common_client.apr = common_client.mmap_apr;
 	if (cal_block->map_data.map_size == 0) {
 		pr_debug("%s: map size is 0!\n",
 			__func__);
@@ -840,15 +926,9 @@ static int q6asm_unmap_cal_memory(int32_t cal_type,
 		goto done;
 	}
 
-	if (common_client.mmap_apr == NULL) {
-		common_client.mmap_apr = q6asm_mmap_apr_reg();
-		if (common_client.mmap_apr == NULL) {
-			pr_err("%s: q6asm_mmap_apr_reg failed\n",
-				__func__);
-			result = -EPERM;
-			goto done;
-		}
-	}
+	result = q6asm_mmap_get(&common_client, ASM_MMAP_CAL, NULL);
+	if (result)
+		goto done;
 
 	common_client.port[IN].buf->phys = cal_block->cal_data.paddr;
 
@@ -1079,15 +1159,9 @@ int q6asm_map_rtac_block(struct rtac_cal_block_data *cal_block)
 		goto done;
 	}
 
-	if (common_client.mmap_apr == NULL) {
-		common_client.mmap_apr = q6asm_mmap_apr_reg();
-		if (common_client.mmap_apr == NULL) {
-			pr_err("%s: q6asm_mmap_apr_reg failed\n",
-				__func__);
-			result = -EPERM;
-			goto done;
-		}
-	}
+	result = q6asm_mmap_get(&common_client, ASM_MMAP_RTAC, NULL);
+	if (result)
+		goto done;
 
 	if (cal_block->map_data.map_size == 0) {
 		pr_debug("%s: map size is 0!\n",
@@ -1134,6 +1208,7 @@ done:
 
 int q6asm_unmap_rtac_block(uint32_t *mem_map_handle)
 {
+	u64 ticket;
 	int result = 0;
 	int result2 = 0;
 
@@ -1151,15 +1226,9 @@ int q6asm_unmap_rtac_block(uint32_t *mem_map_handle)
 		goto done;
 	}
 
-	if (common_client.mmap_apr == NULL) {
-		common_client.mmap_apr = q6asm_mmap_apr_reg();
-		if (common_client.mmap_apr == NULL) {
-			pr_err("%s: q6asm_mmap_apr_reg failed\n",
-				__func__);
-			result = -EPERM;
-			goto done;
-		}
-	}
+	result = q6asm_mmap_get(&common_client, ASM_MMAP_RTAC, &ticket);
+	if (result)
+		goto done;
 
 
 	result2 = q6asm_memory_unmap_regions(&common_client, OUT);
@@ -1171,9 +1240,9 @@ int q6asm_unmap_rtac_block(uint32_t *mem_map_handle)
 		*mem_map_handle = 0;
 	}
 
-	result2 = q6asm_mmap_apr_dereg();
+	result2 = q6asm_mmap_put(&common_client, ASM_MMAP_RTAC, &ticket);
 	if (result2 < 0) {
-		pr_err("%s: q6asm_mmap_apr_dereg failed, err %d\n",
+		pr_err("%s: q6asm_mmap_put failed, err %d\n",
 			__func__, result2);
 		result = result2;
 	}
@@ -1367,26 +1436,6 @@ int q6asm_set_io_mode(struct audio_client *ac, uint32_t mode1)
 	return ret;
 }
 EXPORT_SYMBOL(q6asm_set_io_mode);
-
-void *q6asm_mmap_apr_reg(void)
-{
-	if ((atomic_read(&this_mmap.ref_cnt) == 0) ||
-	    (this_mmap.apr == NULL)) {
-		this_mmap.apr = apr_register("ADSP", "ASM",
-					(apr_fn)q6asm_srvc_callback,
-					0x0FFFFFFFF, &this_mmap);
-		if (this_mmap.apr == NULL) {
-			pr_debug("%s: Unable to register APR ASM common port\n",
-			 __func__);
-			goto fail;
-		}
-	}
-	atomic_inc(&this_mmap.ref_cnt);
-
-	return this_mmap.apr;
-fail:
-	return NULL;
-}
 
 /**
  * q6asm_send_stream_cmd -
@@ -1843,10 +1892,8 @@ static int32_t q6asm_srvc_callback(struct apr_client_data *data, void *priv)
 				__func__,
 				data->reset_event,
 				data->reset_proc,
-				this_mmap.apr);
-		atomic_set(&this_mmap.ref_cnt, 0);
-		apr_reset(this_mmap.apr);
-		this_mmap.apr = NULL;
+				READ_ONCE(this_mmap.apr));
+		q6asm_mmap_reset();
 		for (; i <= OUT; i++) {
 			list_for_each_safe(ptr, next,
 				&common_client.port[i].mem_map_handle) {
@@ -1860,7 +1907,6 @@ static int32_t q6asm_srvc_callback(struct apr_client_data *data, void *priv)
 		}
 
 		cal_utils_clear_cal_block_q6maps(ASM_MAX_CAL_TYPES, cal_data);
-		common_client.mmap_apr = NULL;
 		mutex_lock(&cal_data[ASM_CUSTOM_TOP_CAL]->lock);
 		set_custom_topology = 1;
 		mutex_unlock(&cal_data[ASM_CUSTOM_TOP_CAL]->lock);
@@ -8711,7 +8757,7 @@ int q6asm_memory_unmap(struct audio_client *ac, phys_addr_t buf_add, int dir)
 		rc = -ENETRESET;
 		goto fail_cmd;
 	}
-	if (!this_mmap.apr || !ac->mmap_apr) {
+	if (!READ_ONCE(this_mmap.apr) || !ac->mmap_apr) {
 		pr_err("%s: APR handle NULL\n", __func__);
 		rc = -EINVAL;
 		goto fail_cmd;
@@ -11799,6 +11845,8 @@ void q6asm_exit(void)
 {
 	int lcnt;
 	q6asm_delete_cal_data();
+	q6asm_mmap_put(&common_client, ASM_MMAP_RTAC, NULL);
+	q6asm_mmap_put(&common_client, ASM_MMAP_CAL, NULL);
 	for (lcnt = 0; lcnt <= OUT; lcnt++)
 		mutex_destroy(&common_client.port[lcnt].lock);
 

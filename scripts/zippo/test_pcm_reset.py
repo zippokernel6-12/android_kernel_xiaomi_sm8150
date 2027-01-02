@@ -417,3 +417,112 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                     str(path), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+
+
+# Exercise owner accounting with the same APR service address after restart.
+apr = (ROOT / "techpack/audio/ipc/apr.c").read_text()
+owners = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+#include <errno.h>
+#include <stdio.h>
+typedef uint64_t u64;
+#define ASM_ACTIVE_STREAMS_ALLOWED 3
+#define DEFINE_MUTEX(n) int n
+#define DEFINE_SPINLOCK(n) int n
+#define mutex_lock(p) assert(++*(p)==1)
+#define mutex_unlock(p) assert(--*(p)==0)
+#define spin_lock_irqsave(p,f) do { (f)=0; mutex_lock(p); } while (0)
+#define spin_unlock_irqrestore(p,f) do { (void)(f); mutex_unlock(p); } while (0)
+#define pr_err(...) ((void)0)
+#define pr_debug(...) ((void)0)
+#define apr_tal_close(p) ((void)(p))
+struct audio_client { void *apr, *mmap_apr; };
+static struct audio_client common_client;
+struct apr_svc {
+    int m_lock, svc_cnt, port_cnt, dest_id, client_id, id, need_reset;
+    void *priv, *fn;
+};
+struct apr_client { int svc_cnt; void *handle; };
+static struct apr_client client[1][1];
+static struct apr_svc svc;
+static int resets, registrations, inject, failed;
+static void q6asm_mmap_reset(void);
+"""
+owners += asm[asm.index("#define ASM_MMAP_CAL"):asm.index("struct audio_session {")]
+owners += apr[apr.index("static int apr_release_service("):apr.index("EXPORT_SYMBOL(apr_deregister_common)")]
+owners += r"""
+static void apr_reset(void *p)
+{
+    assert(!asm_mmap_lock && p == &svc);
+    ++resets;
+    memset(&svc,0,sizeof(svc));
+    client[0][0].svc_cnt=0;
+}
+static void *register_mock(void)
+{
+    assert(!asm_mmap_lock && asm_mmap_mutex);
+    if (failed) return NULL;
+    ++registrations;
+    assert(!svc.fn);
+    svc.fn=&svc;
+    svc.priv=&this_mmap;
+    if (!svc.svc_cnt++) client[0][0].svc_cnt++;
+    if (inject) q6asm_mmap_reset();
+    return &svc;
+}
+#define apr_register(...) register_mock()
+"""
+owners += asm[asm.index("static int q6asm_mmap_get("):asm.index("static int q6asm_session_alloc(")]
+owners += r"""
+int main(void)
+{
+    struct audio_client old={0}, live={0};
+    u64 t, current;
+    failed=1;
+    assert(q6asm_mmap_get(&old,1,NULL)==-ENODEV);
+    failed=0;
+    inject=1;
+    assert(q6asm_mmap_get(&old,1,NULL)==-ENETRESET);
+    assert(!this_mmap.users && !svc.svc_cnt && !svc.fn);
+    inject=0;
+    assert(!q6asm_mmap_get(&old,1,NULL));
+    assert(!q6asm_mmap_get(&old,1,NULL));
+    assert(q6asm_mmap_get(&live,1,NULL)==-EBUSY);
+    assert(!q6asm_mmap_get(&common_client,ASM_MMAP_RTAC,&t));
+    assert(this_mmap.users==2 && registrations==2);
+    q6asm_mmap_reset();
+    q6asm_mmap_reset();
+    assert(resets==1 && !this_mmap.users && !common_client.mmap_apr);
+    assert(!q6asm_mmap_get(&live,1,NULL));
+    assert(live.mmap_apr==old.mmap_apr);
+    assert(!q6asm_mmap_get(&common_client,ASM_MMAP_RTAC,&current));
+    assert(!q6asm_mmap_get(&common_client,ASM_MMAP_CAL,NULL));
+    assert(!q6asm_mmap_put(&old,1,NULL));
+    assert(!q6asm_mmap_put(&common_client,ASM_MMAP_RTAC,&t));
+    assert(this_mmap.users==3 && svc.svc_cnt==1);
+    assert(!q6asm_mmap_put(&common_client,ASM_MMAP_RTAC,&current));
+    assert(common_client.mmap_apr==&svc);
+    assert(!q6asm_mmap_put(&common_client,ASM_MMAP_CAL,NULL));
+    assert(!common_client.mmap_apr && this_mmap.users==1);
+    svc.port_cnt=1;
+    ++svc.svc_cnt;
+    assert(apr_deregister_common(&svc,&old)==-EINVAL);
+    assert(!q6asm_mmap_put(&live,1,NULL));
+    assert(!q6asm_mmap_put(&live,1,NULL));
+    assert(!svc.fn && svc.port_cnt==1 && svc.svc_cnt==1);
+    assert(!apr_deregister(&svc));
+    assert(!svc.svc_cnt && !client[0][0].svc_cnt);
+    assert(!asm_mmap_lock && !asm_mmap_mutex);
+    puts("ASM common APR ownership regression: passed");
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    path = pathlib.Path(tmp) / "owners.c"
+    exe = path.with_suffix("")
+    path.write_text(owners.replace("EXPORT_SYMBOL(apr_deregister);", ""))
+    subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                    str(path), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
