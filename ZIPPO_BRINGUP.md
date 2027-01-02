@@ -2232,3 +2232,40 @@ This only correlates numbered memory operations on the shared port.
 Session zero, topology commands, audio data notifications, numbered
 port teardown and physical reset concurrency need independent checks.
 No card registration, DT, Android, boot image or flashing changes.
+
+### Numbered ASM callback teardown
+
+Commit 9727f88a5ef498fda1b7cfe24887ab9428f980c1 passed Image
+53263906195, Kbuild 53263906184 and DTB 53263906180. The existing
+Image and Kbuild filters cover techpack/audio and test_pcm_reset.py.
+DTB runs on branch pushes.
+
+The Lenovo LineageOS kernel at 5ec6f5cefe75eb3983a8413cb63a2718f64f4c20
+releases both session registrations by shared service handle. In
+the target APR implementation this decremented counts but left
+callback and private pointers reachable while other ports were open.
+
+Mark registrations for ASM streams 1 and 2 as managed. Reject
+overwriting a live managed slot. Clear only entries belonging to
+the closing client under the service mutex. Numbered ASM delivery
+runs inside an RCU read section and drops detached-port packets
+instead of forwarding them to the shared mapping callback. Close
+and partial registration unwind wait for a grace period outside
+the service mutex before releasing the client. Keep the static
+service address in apr2 for teardown even after reset clears apr.
+During reset the service mutex serializes dispatch and detach.
+APR queues one existing retirement worker per managed registration
+after the callback. A later close cannot drop the same count again.
+The internal apr_svc structure grows, so rebuild the audio stack
+together. No binary module ABI compatibility claim is made.
+
+The extended actual-source host test covers wrong owners, slot
+reuse, partial registration, common registration failure, normal
+close, sibling delivery, reset and duplicate teardown. PCM/ASM
+tests passed with warnings as errors and ASan/UBSan with leak
+detection disabled. AFE/CORE/APR regressions passed. Host mocks
+check ordering and counts but cannot prove real RCU scheduling,
+buffer lifetime before client close or firmware behavior. A late
+wire packet received after a port has been reassigned still needs
+command-specific matching. No card registration, DT changes,
+Android writes, boot image or flashing.

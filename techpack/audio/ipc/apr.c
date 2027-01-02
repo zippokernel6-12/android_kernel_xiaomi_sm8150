@@ -4,6 +4,7 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/rcupdate.h>
 #include <linux/module.h>
 #include <linux/types.h>
 #include <linux/uaccess.h>
@@ -495,21 +496,8 @@ int apr_pkt_config(void *handle, struct apr_pkt_cfg *cfg)
 		cfg->intents.num_of_intents, cfg->intents.size);
 }
 
-/**
- * apr_register - Clients call to register
- * to APR.
- *
- * @dest: destination processor
- * @svc_name: name of service to register as
- * @svc_fn: callback function to trigger when response
- *   ack or packets received from destination processor.
- * @src_port: Port number within a service
- * @priv: private data of client, passed back in cb fn.
- *
- * Returns apr_svc handle on success or NULL on failure.
- */
-struct apr_svc *apr_register(char *dest, char *svc_name, apr_fn svc_fn,
-				uint32_t src_port, void *priv)
+static struct apr_svc *apr_register_internal(char *dest, char *svc_name,
+		apr_fn svc_fn, uint32_t src_port, void *priv, bool managed)
 {
 	struct apr_client *clnt;
 	int client_id = 0;
@@ -607,11 +595,17 @@ struct apr_svc *apr_register(char *dest, char *svc_name, apr_fn svc_fn,
 			mutex_unlock(&svc->m_lock);
 			return NULL;
 		}
+		if (svc->port_managed[temp_port] ||
+		    (managed && svc->port_fn[temp_port])) {
+			mutex_unlock(&svc->m_lock);
+			return NULL;
+		}
 		if (!svc->svc_cnt)
 			clnt->svc_cnt++;
 		svc->port_cnt++;
-		svc->port_fn[temp_port] = svc_fn;
-		svc->port_priv[temp_port] = priv;
+		svc->port_managed[temp_port] = managed;
+		WRITE_ONCE(svc->port_priv[temp_port], priv);
+		smp_store_release(&svc->port_fn[temp_port], svc_fn);
 		svc->svc_cnt++;
 	} else {
 		if (!svc->fn) {
@@ -627,7 +621,53 @@ struct apr_svc *apr_register(char *dest, char *svc_name, apr_fn svc_fn,
 done:
 	return svc;
 }
+
+/**
+ * apr_register - Clients call to register
+ * to APR.
+ *
+ * @dest: destination processor
+ * @svc_name: name of service to register as
+ * @svc_fn: callback function to trigger when response
+ *   ack or packets received from destination processor.
+ * @src_port: Port number within a service
+ * @priv: private data of client, passed back in cb fn.
+ *
+ * Returns apr_svc handle on success or NULL on failure.
+ */
+struct apr_svc *apr_register(char *dest, char *svc_name, apr_fn svc_fn,
+				uint32_t src_port, void *priv)
+{
+	return apr_register_internal(dest, svc_name, svc_fn, src_port, priv, false);
+}
 EXPORT_SYMBOL(apr_register);
+
+struct apr_svc *apr_register_asm_port(apr_fn fn, u16 port, void *owner)
+{
+	if (!owner || !(port >> 8) || (port & 0xff) < 1 || (port & 0xff) > 2)
+		return NULL;
+	return apr_register_internal("ADSP", "ASM", fn, port, owner, true);
+}
+EXPORT_SYMBOL(apr_register_asm_port);
+
+/* Numbered ASM callbacks already execute under a session spinlock.
+ * Never redirect a packet for a detached port to the mapping callback.
+ */
+static void apr_dispatch_asm_port(struct apr_svc *svc, unsigned int slot,
+				  struct apr_client_data *data)
+{
+	apr_fn fn;
+	void *owner;
+
+	if (slot >= APR_MAX_PORTS)
+		return;
+	rcu_read_lock();
+	fn = smp_load_acquire(&svc->port_fn[slot]);
+	owner = READ_ONCE(svc->port_priv[slot]);
+	if (fn && owner)
+		fn(data, owner);
+	rcu_read_unlock();
+}
 
 
 void apr_cb_func(void *buf, int len, void *priv)
@@ -779,6 +819,10 @@ void apr_cb_func(void *buf, int len, void *priv)
 	}
 
 	temp_port = ((data.dest_port >> 8) * 8) + (data.dest_port & 0xFF);
+	if (src == APR_DEST_QDSP6 && svc == APR_SVC_ASM && data.dest_port) {
+		apr_dispatch_asm_port(c_svc, temp_port, &data);
+		return;
+	}
 	if (((temp_port >= 0) && (temp_port < APR_MAX_PORTS))
 		&& (c_svc->port_cnt && c_svc->port_fn[temp_port]))
 		c_svc->port_fn[temp_port](&data,
@@ -955,7 +999,8 @@ exit:
 }
 EXPORT_SYMBOL(apr_end_rx_rt);
 
-static int apr_release_service(void *handle, void *common_owner)
+static int apr_release_service(void *handle, void *common_owner,
+			       int slot, void *owner)
 {
 	struct apr_svc *svc = handle;
 	struct apr_client *clnt;
@@ -971,6 +1016,17 @@ static int apr_release_service(void *handle, void *common_owner)
 			__func__, svc);
 		mutex_unlock(&svc->m_lock);
 		return -EINVAL;
+	}
+
+	if (slot >= 0) {
+		if (slot >= APR_MAX_PORTS || !svc->port_managed[slot] ||
+		    svc->port_priv[slot] != owner) {
+			mutex_unlock(&svc->m_lock);
+			return -ENOENT;
+		}
+		WRITE_ONCE(svc->port_fn[slot], NULL);
+		WRITE_ONCE(svc->port_priv[slot], NULL);
+		svc->port_managed[slot] = false;
 	}
 
 	/* A common callback and numbered ports share one service. */
@@ -1023,16 +1079,27 @@ static int apr_release_service(void *handle, void *common_owner)
  */
 int apr_deregister(void *handle)
 {
-	return apr_release_service(handle, NULL);
+	return apr_release_service(handle, NULL, -1, NULL);
 }
 EXPORT_SYMBOL(apr_deregister);
+
+/* Reset may already have detached either or both registrations. */
+void apr_deregister_asm_ports(struct apr_svc *svc, u8 session, void *owner)
+{
+	if (!svc || !session || !owner)
+		return;
+	apr_release_service(svc, NULL, session * 8 + 2, owner);
+	apr_release_service(svc, NULL, session * 8 + 1, owner);
+	synchronize_rcu();
+}
+EXPORT_SYMBOL(apr_deregister_asm_ports);
 
 /* Release only the matching wildcard registration, preserving live ports. */
 int apr_deregister_common(void *handle, void *owner)
 {
 	if (!owner)
 		return -EINVAL;
-	return apr_release_service(handle, owner);
+	return apr_release_service(handle, owner, -1, NULL);
 }
 EXPORT_SYMBOL(apr_deregister_common);
 
@@ -1090,6 +1157,21 @@ failed:
 }
 EXPORT_SYMBOL(apr_reset);
 
+/* Dispatch the Reset events for numbered ports under the service mutex. */
+static void apr_reset_port(struct apr_svc *svc, int slot,
+			   struct apr_client_data *data)
+{
+	if (!svc->port_fn[slot])
+		return;
+	svc->port_fn[slot](data, svc->port_priv[slot]);
+	if (svc->port_managed[slot]) {
+		WRITE_ONCE(svc->port_fn[slot], NULL);
+		WRITE_ONCE(svc->port_priv[slot], NULL);
+		svc->port_managed[slot] = false;
+		apr_reset(svc);
+	}
+}
+
 /* Dispatch the Reset events to Modem and audio clients */
 static void dispatch_event(unsigned long code, uint16_t proc)
 {
@@ -1118,9 +1200,7 @@ static void dispatch_event(unsigned long code, uint16_t proc)
 			svc = &(apr_client->svc[i]);
 			svc->need_reset = 0x1;
 			for (j = 0; j < APR_MAX_PORTS; j++)
-				if (svc->port_fn[j])
-					svc->port_fn[j](&data,
-						svc->port_priv[j]);
+				apr_reset_port(svc, j, &data);
 		}
 		mutex_unlock(&apr_client->svc[i].m_lock);
 	}

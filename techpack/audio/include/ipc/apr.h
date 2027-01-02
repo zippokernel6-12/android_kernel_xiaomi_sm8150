@@ -141,6 +141,7 @@ struct apr_svc {
 	uint16_t vm_dest_svc;
 	uint32_t vm_handle;
 #endif
+	bool port_managed[APR_MAX_PORTS];
 };
 
 struct apr_client {
@@ -175,6 +176,8 @@ inline int apr_fill_hdr(void *handle, uint32_t *buf, uint16_t src_port,
 			uint32_t token, uint32_t opcode, uint16_t len);
 
 int apr_send_pkt(void *handle, uint32_t *buf);
+struct apr_svc *apr_register_asm_port(apr_fn fn, u16 port, void *owner);
+void apr_deregister_asm_ports(struct apr_svc *svc, u8 session, void *owner);
 int apr_deregister(void *handle);
 int apr_deregister_common(void *handle, void *owner);
 void subsys_notif_register(char *client_name, int domain,

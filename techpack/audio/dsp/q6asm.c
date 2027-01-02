@@ -700,8 +700,8 @@ static void q6asm_session_clean_ignore(void)
 static void q6asm_session_deregister(struct audio_client *ac)
 {
 	rtac_set_asm_handle(ac->session, NULL);
-	apr_deregister(ac->apr2);
-	apr_deregister(ac->apr);
+	/* apr2 retains the static service address even after RESET_EVENTS. */
+	apr_deregister_asm_ports(ac->apr2, ac->session, ac);
 	q6asm_mmap_put(ac, ac->session, NULL);
 	ac->apr2 = NULL;
 	ac->apr = NULL;
@@ -710,37 +710,29 @@ static void q6asm_session_deregister(struct audio_client *ac)
 
 static int q6asm_session_register(struct audio_client *ac)
 {
-	ac->apr = apr_register("ADSP", "ASM",
-			(apr_fn)q6asm_callback,
-			((ac->session) << 8 | 0x0001),
-			ac);
-	if (ac->apr == NULL) {
-		pr_err("%s: Registration with APR failed\n", __func__);
-		goto fail_apr1;
-	}
+	struct apr_svc *svc;
+	u16 base = ac->session << 8;
 
-	ac->apr2 = apr_register("ADSP", "ASM",
-			(apr_fn)q6asm_callback,
-			((ac->session) << 8 | 0x0002),
-			ac);
-	if (ac->apr2 == NULL) {
-		pr_err("%s: Registration with APR-2 failed\n", __func__);
-		goto fail_apr2;
-	}
+	svc = apr_register_asm_port(q6asm_callback, base | 1, ac);
+	if (!svc)
+		return -EINVAL;
+	ac->apr2 = svc;
+	WRITE_ONCE(ac->apr, svc);
+	if (atomic_read(&ac->reset) ||
+	    !apr_register_asm_port(q6asm_callback, base | 2, ac))
+		goto fail_ports;
+
+	if (atomic_read(&ac->reset) ||
+	    q6asm_mmap_get(ac, ac->session, NULL))
+		goto fail_ports;
 
 	rtac_set_asm_handle(ac->session, ac->apr);
-
-	pr_debug("%s: Registering the common port with APR\n", __func__);
-	if (q6asm_mmap_get(ac, ac->session, NULL))
-		goto fail_mmap;
-
 	return 0;
 
-fail_mmap:
-	apr_deregister(ac->apr2);
-fail_apr2:
-	apr_deregister(ac->apr);
-fail_apr1:
+fail_ports:
+	apr_deregister_asm_ports(svc, ac->session, ac);
+	ac->apr2 = NULL;
+	ac->apr = NULL;
 	return -EINVAL;
 }
 
@@ -2202,18 +2194,14 @@ static int32_t q6asm_callback(struct apr_client_data *data, void *priv)
 
 	if (data->opcode == RESET_EVENTS) {
 		atomic_set(&ac->reset, 1);
-		if (ac->apr == NULL) {
-			ac->apr = ac->apr2;
-			ac->apr2 = NULL;
-		}
 		pr_debug("%s: Reset event is received: %d %d apr[%pK]\n",
 			__func__,
 			data->reset_event, data->reset_proc, ac->apr);
 		if (ac->cb)
 			ac->cb(data->opcode, data->token,
 				(uint32_t *)data->payload, ac->priv);
-		apr_reset(ac->apr);
-		ac->apr = NULL;
+		/* APR retires each managed port after dispatching reset. */
+		WRITE_ONCE(ac->apr, NULL);
 		atomic_set(&ac->time_flag, 0);
 		atomic_set(&ac->cmd_state, 0);
 		atomic_set(&ac->mem_state, 0);

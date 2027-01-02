@@ -466,6 +466,19 @@ owners = r"""
 #include <errno.h>
 #include <stdio.h>
 typedef uint64_t u64;
+typedef uint8_t u8;
+#include <stdbool.h>
+#define APR_MAX_PORTS 32
+#define WRITE_ONCE(v,x) ((v)=(x))
+#define READ_ONCE(v) (v)
+#define smp_load_acquire(p) (*(p))
+#define EXPORT_SYMBOL(sym)
+static int readers, joins, calls, queued;
+#define rcu_read_lock() (++readers)
+#define rcu_read_unlock() (--readers)
+#define synchronize_rcu() do { assert(!readers); ++joins; } while (0)
+struct apr_client_data { void *expected; };
+typedef int (*apr_fn)(struct apr_client_data *, void *);
 #define ASM_ACTIVE_STREAMS_ALLOWED 3
 #define DEFINE_MUTEX(n) int n
 #define DEFINE_SPINLOCK(n) int n
@@ -476,11 +489,14 @@ typedef uint64_t u64;
 #define pr_err(...) ((void)0)
 #define pr_debug(...) ((void)0)
 #define apr_tal_close(p) ((void)(p))
-struct audio_client { void *apr, *mmap_apr; };
+struct audio_client { void *apr, *apr2, *mmap_apr; int session, reset; };
 static struct audio_client common_client;
 struct apr_svc {
     int m_lock, svc_cnt, port_cnt, dest_id, client_id, id, need_reset;
     void *priv, *fn;
+    apr_fn port_fn[APR_MAX_PORTS];
+    void *port_priv[APR_MAX_PORTS];
+    bool port_managed[APR_MAX_PORTS];
 };
 struct apr_client { int svc_cnt; void *handle; };
 static struct apr_client client[1][1];
@@ -513,6 +529,43 @@ static void *register_mock(void)
 #define apr_register(...) register_mock()
 """
 owners += asm[asm.index("static int q6asm_mmap_get("):asm.index("static int q6asm_session_alloc(")]
+owners += apr[apr.index("static void apr_dispatch_asm_port("):apr.index("\n}", apr.index("static void apr_dispatch_asm_port(")) + 2]
+owners += r"""
+static void queue_reset(void *p) { assert(p==&svc); ++queued; }
+#define apr_reset(p) queue_reset(p)
+"""
+owners += apr[apr.index("static void apr_reset_port("):apr.index("\n}", apr.index("static void apr_reset_port(")) + 2]
+owners += r"""
+static int receive(struct apr_client_data *data, void *owner)
+{
+    assert(data->expected==owner && (readers || svc.m_lock));
+    ++calls;
+    return 0;
+}
+static void attach(int slot, void *owner)
+{
+    svc.port_managed[slot]=true;
+    svc.port_fn[slot]=receive;
+    svc.port_priv[slot]=owner;
+    ++svc.port_cnt;
+    if (!svc.svc_cnt++) ++client[0][0].svc_cnt;
+}
+typedef uint16_t u16;
+#define atomic_read(p) (*(p))
+#define q6asm_callback receive
+static int fail_second;
+static void *rtac;
+#define rtac_set_asm_handle(id,handle) (rtac=(handle))
+static struct apr_svc *apr_register_asm_port(apr_fn fn, u16 port, void *owner)
+{
+    assert(fn==receive);
+    if (fail_second && (port & 255)==2) return NULL;
+    attach((port >> 8)*8+(port & 255),owner);
+    return &svc;
+}
+"""
+owners += function("static void q6asm_session_deregister(")
+owners += function("static int q6asm_session_register(")
 owners += r"""
 int main(void)
 {
@@ -553,7 +606,48 @@ int main(void)
     assert(!apr_deregister(&svc));
     assert(!svc.svc_cnt && !client[0][0].svc_cnt);
     assert(!asm_mmap_lock && !asm_mmap_mutex);
-    puts("ASM common APR ownership regression: passed");
+    struct apr_client_data packet={.expected=&old};
+    attach(9,&old);
+    attach(10,&old);
+    attach(17,&live);
+    apr_dispatch_asm_port(&svc,9,&packet);
+    assert(calls==1);
+    apr_deregister_asm_ports(&svc,1,&live);
+    assert(svc.svc_cnt==3 && svc.port_cnt==3);
+    apr_deregister_asm_ports(&svc,1,&old);
+    assert(!svc.port_fn[9] && !svc.port_priv[10] && svc.port_cnt==1);
+    apr_dispatch_asm_port(&svc,10,&packet);
+    assert(calls==1 && joins==2);
+    packet.expected=&live;
+    apr_dispatch_asm_port(&svc,17,&packet);
+    assert(calls==2);
+    mutex_lock(&svc.m_lock);
+    apr_reset_port(&svc,17,&packet);
+    apr_reset_port(&svc,17,&packet);
+    mutex_unlock(&svc.m_lock);
+    assert(queued==1 && calls==3 && !svc.port_priv[17]);
+    apr_deregister_asm_ports(&svc,2,&live);
+    assert(svc.svc_cnt==1 && joins==3);
+    assert(!apr_deregister(&svc));
+    attach(9,&live);
+    apr_deregister_asm_ports(&svc,1,&old);
+    assert(svc.port_cnt==1 && svc.port_priv[9]==&live);
+    apr_deregister_asm_ports(&svc,1,&live);
+    assert(!svc.svc_cnt && !svc.port_cnt && joins==5);
+    live.session=1;
+    fail_second=1;
+    assert(q6asm_session_register(&live)==-EINVAL);
+    assert(!svc.svc_cnt && !svc.port_fn[9] && !live.apr2 && !rtac);
+    fail_second=0;
+    failed=1;
+    assert(q6asm_session_register(&live)==-EINVAL);
+    assert(!svc.svc_cnt && !svc.port_priv[10] && !live.apr2 && !rtac);
+    failed=0;
+    assert(!q6asm_session_register(&live));
+    assert(svc.svc_cnt==3 && svc.port_cnt==2 && rtac==&svc);
+    q6asm_session_deregister(&live);
+    assert(!svc.svc_cnt && !svc.port_cnt && !live.apr2 && !rtac);
+    puts("ASM common and numbered APR ownership regression: passed");
     return 0;
 }
 """
